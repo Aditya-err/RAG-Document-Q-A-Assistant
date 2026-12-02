@@ -30,30 +30,9 @@ A full-stack **Retrieval-Augmented Generation (RAG)** application built with **F
 
 ---
 
-## Architecture
+## Document Intelligence — System Architecture
 
-```text
-+----------------------------------+        HTTP / JSON        +-----------------------------------+
-|        Streamlit Frontend        | <-----------------------> |          FastAPI Backend          |
-|  RAG_app/app.py                   |                           |  RAG_app/backend/main.py          |
-|  - Chat + Source Citations       |                           |  - /api/health, /api/ingest       |
-|  - Document Library              |                           |  - /api/documents, /api/stats     |
-|  - Settings & Developer Mode     |                           |  - /api/ask (thread-safe config)  |
-+----------------------------------+                           +-----------------+-----------------+
-                                                                                 |
-                                                                                 v
-                                                               +-----------------------------------+
-                                                               |           RAGPipeline             |
-                                                               |  RAG_app/rag_pipeline.py          |
-                                                               +-----------------+-----------------+
-                                                                                 |
-        +------------------------------------------------------------------------+
-        v
-[1. document_loader.py] -> [2. text_processor.py] -> [3. chunker.py] -> [4. embeddings.py] -> [5. vector_store.py (FAISS)]
-        |
-        v (on /api/ask)
-[6. retriever.py] -> [7. context_builder.py] -> [8. llm.py (OpenRouter / Claude / Ollama)] -> Answer + Sources + Trace
-```
+![Document Intelligence — System Architecture](docs/diagrams/system-architecture.svg)
 
 > **Interactive Architecture Diagrams (Archify):**
 > * [System Architecture](docs/diagrams/system-architecture.html) — Frontend, FastAPI, FAISS, and Multi-Provider LLM routing
