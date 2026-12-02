@@ -55,6 +55,11 @@ A full-stack **Retrieval-Augmented Generation (RAG)** application built with **F
 [6. retriever.py] -> [7. context_builder.py] -> [8. llm.py (OpenRouter / Claude / Ollama)] -> Answer + Sources + Trace
 ```
 
+> **Interactive Architecture Diagrams (Archify):**
+> * [System Architecture](docs/diagrams/system-architecture.html) — Frontend, FastAPI, FAISS, and Multi-Provider LLM routing
+> * [Document Ingestion & Re-Indexing Flow](docs/diagrams/ingestion-dataflow.html) — Upload, parsing, chunking, embedding, and atomic disk persistence
+> * [Q&A & RAG Trace Sequence](docs/diagrams/qa-sequence.html) — Request lifecycle, follow-up enrichment, context building, and trace metrics
+
 ---
 
 ## RAG Workflow
@@ -144,11 +149,22 @@ Configure your provider anytime from the **Settings** page in the UI:
 
 ---
 
-## UI Overview (Screenshots / Views)
+## UI Overview & Screenshots
 
-* **Chat View**: Ask questions, view expandable source citations with similarity badges, copy or read answers aloud, and toggle **Developer Mode** in the sidebar to inspect the full RAG Trace.
-* **Library View**: Upload documents, inspect chunk counts per file, delete individual documents, or clear the knowledge base.
-* **Settings View**: Switch between OpenRouter, Claude, and Ollama, and tune `Top-K`, `Similarity Threshold`, and `Temperature`.
+### Demo Video
+* [Watch Full App Walkthrough (MP4)](RAG_app/assets/RAG%20Q%26A%20assitant.mp4)
+
+### Chat View (Grounded Answers, Sources & `+` Attachment Bar)
+![Chat View](RAG_app/assets/chat.png)
+
+### Developer Mode (RAG Trace, Stage Timings & Context Inspector)
+![Developer Mode](RAG_app/assets/Developer%20mode.png)
+
+### Document Library (Multi-Format Upload, Chunk Counts & Delete Controls)
+![Document Library](RAG_app/assets/Library.png)
+
+### Settings (Providers, Top-K 1–30, Chunk Size/Overlap & Light Mode)
+![Settings View](RAG_app/assets/settings.png)
 
 ---
 
