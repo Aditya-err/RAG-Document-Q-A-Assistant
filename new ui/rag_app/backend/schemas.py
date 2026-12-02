@@ -1,5 +1,13 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import List, Dict, Optional, Any
+
+
+class HealthResponse(BaseModel):
+    status: str
+    documents: int
+    total_chunks: int
+    embedding_model: str
+    vector_store_error: Optional[str] = None
 
 class IngestResponse(BaseModel):
     filename: str
@@ -9,11 +17,14 @@ class IngestResponse(BaseModel):
     error: Optional[str] = None
 
 class AskRequest(BaseModel):
-    query: str
-    chat_history: List[Dict[str, str]]
+    query: str = Field(..., min_length=1)
+    chat_history: List[Dict[str, str]] = Field(default_factory=list)
     api_key: Optional[str] = None
     llm_provider: Optional[str] = None
     llm_model: Optional[str] = None
+    top_k: Optional[int] = Field(default=None, ge=1, le=50)
+    similarity_threshold: Optional[float] = Field(default=None, ge=-1.0, le=1.0)
+    temperature: Optional[float] = Field(default=None, ge=0.0, le=2.0)
 
 class RetrievedChunkSchema(BaseModel):
     source: str
@@ -37,6 +48,7 @@ class GenerationTraceSchema(BaseModel):
     model: str
     temperature: float
     max_tokens: int
+    provider: str = ""
 
 class FullTraceSchema(BaseModel):
     query: str

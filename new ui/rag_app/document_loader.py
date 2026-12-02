@@ -34,7 +34,7 @@ class PageContent:
 class LoadedDocument:
     """The result of ingesting one uploaded file."""
     filename: str
-    doc_type: str  # "pdf" | "txt" | "md"
+    doc_type: str  # "pdf" | "txt" | "md" | "docx"
     pages: List[PageContent] = field(default_factory=list)
 
     @property
@@ -81,6 +81,28 @@ def _load_md(file_bytes: bytes, filename: str) -> LoadedDocument:
     )
 
 
+def _load_docx(file_bytes: bytes, filename: str) -> LoadedDocument:
+    """Extract paragraph and table text from a .docx Word document."""
+    from docx import Document
+
+    document = Document(io.BytesIO(file_bytes))
+    parts: List[str] = []
+
+    for para in document.paragraphs:
+        if para.text and para.text.strip():
+            parts.append(para.text.strip())
+
+    for table in document.tables:
+        for row in table.rows:
+            cells = [cell.text.strip() for cell in row.cells if cell.text and cell.text.strip()]
+            if cells:
+                parts.append(" | ".join(cells))
+
+    text = "\n\n".join(parts)
+    pages = [PageContent(page_number=None, text=text)] if text.strip() else []
+    return LoadedDocument(filename=filename, doc_type="docx", pages=pages)
+
+
 def load_document(file_bytes: bytes, filename: str) -> LoadedDocument:
     """Dispatches to the right loader based on file extension.
 
@@ -96,7 +118,9 @@ def load_document(file_bytes: bytes, filename: str) -> LoadedDocument:
         return _load_txt(file_bytes, filename)
     elif ext in (".md", ".markdown"):
         return _load_md(file_bytes, filename)
+    elif ext == ".docx":
+        return _load_docx(file_bytes, filename)
     else:
         raise UnsupportedFileTypeError(
-            f"Unsupported file type '{ext}'. Supported: .pdf, .txt, .md"
+            f"Unsupported file type '{ext}'. Supported: .pdf, .txt, .md, .docx"
         )

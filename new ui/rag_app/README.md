@@ -1,73 +1,31 @@
-# RAG Document Q&A — Architecture
+# RAG Document Q&A Assistant (`rag_app`)
 
-## Pipeline (each stage = one file, one responsibility)
+## Architecture
 
-```
-Document Loader   (document_loader.py)   PDF/TXT/MD -> text + page metadata
-      v
-Text Processor    (text_processor.py)    clean/normalize text
-      v
-Chunker           (chunker.py)           paragraph/sentence-aware chunks + metadata
-      v
-Embedding Model    (embeddings.py)        sentence-transformers -> unit vectors
-      v
-Vector Store       (vector_store.py)      FAISS IndexFlatIP + metadata, add/remove/persist
-      v
-Retriever          (retriever.py)         query embed + similarity search + trace
-      v
-Context Builder    (context_builder.py)   retrieved chunks -> prompt context, capped size
-      v
-LLM                (llm.py)               Anthropic Claude call, grounded system prompt
-      v
-Answer + Sources    (rag_pipeline.py)      orchestrates all of the above, builds AnswerTrace
-```
+- **Backend (`backend/main.py`, `backend/schemas.py`)**: FastAPI service exposing ingestion, document management, stats, and Q&A endpoints.
+- **RAG Pipeline (`rag_pipeline.py`)**:
+  1. `document_loader.py` — Extracts text from `.pdf`, `.txt`, `.md`, and `.docx` files.
+  2. `text_processor.py` — Normalizes extracted text.
+  3. `chunker.py` — Paragraph/sentence-aware chunking with overlap and metadata.
+  4. `embeddings.py` — Unit-normalized `sentence-transformers` embeddings.
+  5. `vector_store.py` — FAISS `IndexFlatIP` cosine similarity store.
+  6. `retriever.py` — Query embedding + similarity retrieval + trace metadata.
+  7. `context_builder.py` — Builds bounded, source-tagged prompt context.
+  8. `llm.py` — Supports **OpenRouter**, **Anthropic Claude**, and local **Ollama**.
+- **Frontend (`app.py`, `pipeline_client.py`)**: Streamlit UI communicating with the FastAPI backend.
 
-`rag_pipeline.py` is the single entry point (`RAGPipeline` class) that the
-UI talks to. `app.py` is a deliberately minimal Streamlit UI whose only job
-right now is to exercise every capability end-to-end — it will be redesigned
-next without touching any other file.
+## Running Locally
 
-## Why it's split this way
-
-- Swap the embedding model → edit `config.py` only.
-- Swap FAISS for another vector DB → rewrite `vector_store.py` only, same
-  `add`/`search`/`remove_document` interface.
-- Swap Claude for another LLM provider → rewrite `llm.py` only.
-- Redesign the UI → rewrite `app.py` only.
-
-## Setup
-
-```bash
-pip install -r requirements.txt
-streamlit run app.py
-```
-
-Enter your Anthropic API key in the sidebar (never hardcoded), upload
-PDF/TXT/MD files, click **Build / Update Index**, then ask questions in the
-chat box. Each answer shows its sources (document, page, similarity score)
-and a RAG Trace / Debug panel (query embedding stats, retrieval trace,
-generation trace, context size) — this is the hook point for the future
-Developer/RAG Trace mode.
-
-## What's verified vs. what to verify on your machine
-
-Everything except the actual sentence-transformers model download was
-tested end-to-end in the build sandbox (which has no access to
-huggingface.co): PDF page-aware extraction, text cleaning, chunking with
-overlap, FAISS add/search/remove/persist with correct cosine scoring,
-context truncation, and a full Streamlit boot with no errors. The
-embedding model itself downloads from Hugging Face on first run on your
-machine — that part just needs your normal internet connection, nothing
-pipeline-specific.
-
-## Known simplifications (fine for a portfolio project, worth naming in an interview)
-
-- **Session-scoped KB with optional save/load**: the knowledge base lives
-  in `st.session_state` per Streamlit session; `VectorStore.save()`/`load()`
-  exist for on-disk persistence but aren't wired into the UI yet.
-- **Document removal rebuilds the index** from FAISS's own stored vectors
-  (no re-embedding needed) — fine at portfolio scale (thousands of chunks),
-  would switch to `IndexIDMap` + a proper delete op at larger scale.
-- **Chunking is character-based, not token-based** — simpler to explain,
-  slightly less precise about LLM context budget than a tokenizer-aware
-  splitter.
+1. Install dependencies:
+   ```bash
+   pip install -r requirements.txt
+   ```
+2. Copy `.env.example` to `.env` and add your API key if using a cloud provider.
+3. Start the FastAPI backend:
+   ```bash
+   python -m uvicorn backend.main:app --port 8000
+   ```
+4. Start the Streamlit UI in a second terminal:
+   ```bash
+   streamlit run app.py
+   ```

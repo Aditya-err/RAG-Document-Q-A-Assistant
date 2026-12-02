@@ -30,7 +30,9 @@ UI would render:
     Grounded Answer
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+import threading
+import time
 from typing import List, Dict, Optional
 
 from config import RAGConfig
@@ -38,7 +40,7 @@ from document_loader import load_document, UnsupportedFileTypeError
 from text_processor import clean_text  # noqa: F401 (used inside chunker; re-exported for clarity)
 from chunker import chunk_document, Chunk
 from embeddings import EmbeddingModel
-from vector_store import VectorStore, RetrievedChunk
+from vector_store import VectorStore, RetrievedChunk, VectorStoreLoadError
 from retriever import Retriever, RetrievalTrace
 from context_builder import build_context
 from llm import LLMClient, GenerationTrace
@@ -88,32 +90,56 @@ class AnswerResult:
 
 
 class RAGPipeline:
-    def __init__(self, config: RAGConfig, embedding_model: EmbeddingModel):
+    def __init__(
+        self,
+        config: RAGConfig,
+        embedding_model: EmbeddingModel,
+        persist_dir: Optional[str] = None,
+    ):
         self.config = config
         self.embedding_model = embedding_model
-        self.vector_store = VectorStore(dimension=embedding_model.dimension)
+        self.persist_dir = persist_dir
+        self._lock = threading.RLock()
+        self._api_key = ""
+
+        if persist_dir:
+            self.vector_store = VectorStore.load(persist_dir, dimension=embedding_model.dimension)
+        else:
+            self.vector_store = VectorStore(dimension=embedding_model.dimension)
+
         self.retriever = Retriever(embedding_model, self.vector_store)
         if config.llm_provider == "ollama":
             self._llm_client = LLMClient(api_key="", config=config)
         else:
             self._llm_client: Optional[LLMClient] = None
 
+    def _save_store(self) -> None:
+        if self.persist_dir:
+            self.vector_store.save(self.persist_dir)
+
     # ------------------------------------------------------------- setup
     def set_api_key(self, api_key: str) -> None:
+        self._api_key = api_key
         self._llm_client = LLMClient(api_key=api_key, config=self.config)
 
     @property
     def is_ready_to_answer(self) -> bool:
-        return self._llm_client is not None
+        return self._llm_client is not None or self.config.llm_provider == "ollama"
 
     # ----------------------------------------------------------- ingest
     def ingest_file(self, file_bytes: bytes, filename: str) -> IngestResult:
         """Runs stages 1-4 for a single uploaded file and adds it to the
-        vector store WITHOUT touching previously indexed documents."""
+        vector store. If `filename` already exists, its old chunks are replaced
+        atomically after the new document is processed."""
         try:
             doc = load_document(file_bytes, filename)
         except UnsupportedFileTypeError as e:
             return IngestResult(filename=filename, success=False, error=str(e))
+        except Exception as e:
+            return IngestResult(
+                filename=filename, success=False,
+                error=f"Failed to parse document: {e}",
+            )
 
         if doc.total_chars == 0:
             return IngestResult(
@@ -134,7 +160,12 @@ class RAGPipeline:
 
         texts = [c.text for c in chunks]
         vectors = self.embedding_model.embed_texts(texts)
-        self.vector_store.add(vectors, chunks)
+
+        with self._lock:
+            if filename in self.vector_store.list_documents():
+                self.vector_store.remove_document(filename)
+            self.vector_store.add(vectors, chunks)
+            self._save_store()
 
         return IngestResult(
             filename=filename, success=True,
@@ -143,16 +174,24 @@ class RAGPipeline:
 
     # --------------------------------------------------------- kb manage
     def list_documents(self) -> List[str]:
-        return self.vector_store.list_documents()
+        with self._lock:
+            return self.vector_store.list_documents()
 
     def remove_document(self, filename: str) -> int:
-        return self.vector_store.remove_document(filename)
+        with self._lock:
+            removed = self.vector_store.remove_document(filename)
+            if removed > 0:
+                self._save_store()
+            return removed
 
     def clear_knowledge_base(self) -> None:
-        self.vector_store.clear()
+        with self._lock:
+            self.vector_store.clear()
+            self._save_store()
 
     def stats(self) -> dict:
-        return self.vector_store.stats()
+        with self._lock:
+            return self.vector_store.stats()
 
     # ------------------------------------------------------------- ask
     def ask(
@@ -160,36 +199,47 @@ class RAGPipeline:
         query: str,
         chat_history: List[Dict[str, str]],
         top_k: Optional[int] = None,
+        similarity_threshold: Optional[float] = None,
+        temperature: Optional[float] = None,
+        llm_provider: Optional[str] = None,
+        llm_model: Optional[str] = None,
+        api_key: Optional[str] = None,
     ) -> AnswerResult:
-        """Runs stages 5-8 for one user question.
-
-        chat_history: prior turns as [{"role": "user"/"assistant", "content": str}, ...]
-                      NOT including the current `query`.
-        """
-        import time
+        """Runs stages 5-8 for one user question using isolated per-request
+        configuration (never mutating shared `self.config`)."""
         t_start_total = time.perf_counter()
-        
-        if not self.is_ready_to_answer:
-            raise RuntimeError("LLM client not configured — call set_api_key() first.")
 
-        k = top_k if top_k is not None else self.config.top_k
-
-        # The retrieval inside self.retriever.retrieve also does query embedding.
-        # We can approximate by measuring the whole retrieve block for time_retrieval.
-        t0 = time.perf_counter()
-        retrieval = self.retriever.retrieve(
-            query, top_k=k, min_score=self.config.similarity_threshold
+        req_config = replace(
+            self.config,
+            top_k=top_k if top_k is not None else self.config.top_k,
+            similarity_threshold=(
+                similarity_threshold
+                if similarity_threshold is not None
+                else self.config.similarity_threshold
+            ),
+            temperature=temperature if temperature is not None else self.config.temperature,
+            llm_provider=llm_provider if llm_provider is not None else self.config.llm_provider,
+            llm_model=llm_model if llm_model is not None else self.config.llm_model,
         )
-        t_retrieval = time.perf_counter() - t0
+
+        effective_key = api_key if api_key else self._api_key
+        if req_config.llm_provider.lower().strip() != "ollama" and not effective_key:
+            raise RuntimeError("LLM client not configured — provide an API key first.")
+
+        llm_client = LLMClient(api_key=effective_key, config=req_config)
+
+        with self._lock:
+            retrieval = self.retriever.retrieve(
+                query, top_k=req_config.top_k, min_score=req_config.similarity_threshold
+            )
 
         t0 = time.perf_counter()
-        built = build_context(retrieval.results, max_context_chars=self.config.max_context_chars)
-
+        built = build_context(retrieval.results, max_context_chars=req_config.max_context_chars)
         final_context = built.context_text
         t_context_building = time.perf_counter() - t0
 
         t0 = time.perf_counter()
-        generation = self._llm_client.generate_answer(
+        generation = llm_client.generate_answer(
             query=query, context_text=final_context, chat_history=chat_history
         )
         t_llm_generation = time.perf_counter() - t0
@@ -204,7 +254,7 @@ class RAGPipeline:
             )
             for item in built.used_chunks
         ]
-        
+
         t_total = time.perf_counter() - t_start_total
 
         trace = AnswerTrace(
@@ -213,11 +263,11 @@ class RAGPipeline:
             generation_trace=generation.trace,
             context_text=built.context_text,
             sources=sources,
-            time_query_embedding=0.0, # Part of retrieve
-            time_retrieval=t_retrieval,
+            time_query_embedding=retrieval.time_query_embedding,
+            time_retrieval=retrieval.time_retrieval,
             time_context_building=t_context_building,
             time_llm_generation=t_llm_generation,
-            time_total=t_total
+            time_total=t_total,
         )
 
         return AnswerResult(answer=generation.answer, sources=sources, trace=trace)

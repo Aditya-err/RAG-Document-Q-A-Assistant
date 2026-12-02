@@ -1,6 +1,7 @@
 import requests
 from dataclasses import dataclass
 from typing import List, Dict, Optional, Any
+from urllib.parse import quote
 
 @dataclass
 class IngestResult:
@@ -35,6 +36,7 @@ class GenerationTrace:
     model: str
     temperature: float
     max_tokens: int
+    provider: str = ""
 
 @dataclass
 class FullTrace:
@@ -63,8 +65,8 @@ class ClientConfig:
     chunk_overlap: int = 150
     top_k: int = 4
     similarity_threshold: float = 0.15
-    llm_provider: str = "ollama"
-    llm_model: str = "qwen2:0.5b"
+    llm_provider: str = "openrouter"
+    llm_model: str = "meta-llama/llama-3.1-8b-instruct"
     temperature: float = 0.2
     max_tokens: int = 1024
     max_context_chars: int = 6000
@@ -88,7 +90,7 @@ class RAGPipelineClient:
         
     def check_health(self) -> bool:
         try:
-            response = requests.get(f"{self.base_url}/api/documents", timeout=2)
+            response = requests.get(f"{self.base_url}/api/health", timeout=2)
             return response.status_code == 200
         except requests.exceptions.RequestException:
             return False
@@ -96,7 +98,7 @@ class RAGPipelineClient:
     def ingest_file(self, file_bytes: bytes, filename: str) -> IngestResult:
         files = {"file": (filename, file_bytes)}
         try:
-            response = requests.post(f"{self.base_url}/api/ingest", files=files, timeout=60)
+            response = requests.post(f"{self.base_url}/api/ingest", files=files, timeout=120)
             response.raise_for_status()
             data = response.json()
             return IngestResult(
@@ -106,7 +108,15 @@ class RAGPipelineClient:
                 num_pages=data.get("num_pages", 0),
                 error=data.get("error", "")
             )
-        except requests.exceptions.RequestException as e:
+        except ValueError as e:
+            rt = RetrievalTrace("", 0, 0.0, 0, 0, 0)
+            ft = FullTrace(query, rt, None, "")
+            return GenerationResult(
+                answer=f"⚠️ **Configuration / Request Error:** {e}",
+                sources=[],
+                trace=ft,
+            )
+        except requests.exceptions.RequestException:
             # We don't expose 'e' strictly to UI in typical flow, but return it in error string
             return IngestResult(
                 filename=filename,
@@ -124,16 +134,18 @@ class RAGPipelineClient:
         
     def remove_document(self, filename: str) -> int:
         try:
-            response = requests.delete(f"{self.base_url}/api/documents/{filename}")
+            encoded = quote(filename, safe="")
+            response = requests.delete(f"{self.base_url}/api/documents/{encoded}", timeout=10)
             return 1 if response.status_code == 200 else 0
         except requests.exceptions.RequestException:
             return 0
         
-    def clear_knowledge_base(self):
+    def clear_knowledge_base(self) -> bool:
         try:
-            requests.delete(f"{self.base_url}/api/documents")
+            response = requests.delete(f"{self.base_url}/api/documents", timeout=10)
+            return response.status_code == 200
         except requests.exceptions.RequestException:
-            pass
+            return False
         
     def stats(self) -> Dict[str, Any]:
         try:
@@ -149,11 +161,19 @@ class RAGPipelineClient:
             "chat_history": chat_history or [],
             "api_key": self.api_key,
             "llm_provider": self.config.llm_provider,
-            "llm_model": self.config.llm_model
+            "llm_model": self.config.llm_model,
+            "top_k": self.config.top_k,
+            "similarity_threshold": self.config.similarity_threshold,
+            "temperature": self.config.temperature,
         }
         try:
-            response = requests.post(f"{self.base_url}/api/ask", json=payload, timeout=60)
-            response.raise_for_status()
+            response = requests.post(f"{self.base_url}/api/ask", json=payload, timeout=130)
+            if response.status_code >= 400:
+                try:
+                    detail = response.json().get("detail", response.text)
+                except Exception:
+                    detail = response.text
+                raise ValueError(detail)
             data = response.json()
             
             sources = [
@@ -185,7 +205,8 @@ class RAGPipelineClient:
                     num_history_turns=gt_data.get("num_history_turns", 0),
                     model=gt_data.get("model", ""),
                     temperature=gt_data.get("temperature", 0.0),
-                    max_tokens=gt_data.get("max_tokens", 0)
+                    max_tokens=gt_data.get("max_tokens", 0),
+                    provider=gt_data.get("provider", ""),
                 )
                 
             full_trace = FullTrace(
@@ -205,7 +226,15 @@ class RAGPipelineClient:
                 sources=sources,
                 trace=full_trace
             )
-        except requests.exceptions.RequestException as e:
+        except ValueError as e:
+            rt = RetrievalTrace("", 0, 0.0, 0, 0, 0)
+            ft = FullTrace(query, rt, None, "")
+            return GenerationResult(
+                answer=f"⚠️ **Configuration / Request Error:** {e}",
+                sources=[],
+                trace=ft,
+            )
+        except requests.exceptions.RequestException:
             # Create a dummy trace structure to satisfy the dataclass constraints
             rt = RetrievalTrace("", 0, 0.0, 0, 0, 0)
             ft = FullTrace(query, rt, None, "")

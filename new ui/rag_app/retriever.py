@@ -15,6 +15,7 @@ without the vector store itself needing to change.
 """
 
 from dataclasses import dataclass, field
+import time
 from typing import List
 
 import numpy as np
@@ -38,6 +39,8 @@ class RetrievalTrace:
 class RetrievalResult:
     results: List[RetrievedChunk]
     trace: RetrievalTrace
+    time_query_embedding: float = 0.0
+    time_retrieval: float = 0.0
 
 
 class Retriever:
@@ -48,8 +51,13 @@ class Retriever:
     def retrieve(
         self, query: str, top_k: int, min_score: float = 0.0
     ) -> RetrievalResult:
+        t0 = time.perf_counter()
         query_vec: np.ndarray = self.embedding_model.embed_query(query)
+        t_embed = time.perf_counter() - t0
+
+        t1 = time.perf_counter()
         results = self.vector_store.search(query_vec, top_k=top_k, min_score=min_score)
+        t_search = time.perf_counter() - t1
 
         trace = RetrievalTrace(
             query=query,
@@ -59,4 +67,9 @@ class Retriever:
             num_candidates_in_store=self.vector_store.stats()["total_chunks"],
             num_results_returned=len(results),
         )
-        return RetrievalResult(results=results, trace=trace)
+        return RetrievalResult(
+            results=results,
+            trace=trace,
+            time_query_embedding=t_embed,
+            time_retrieval=t_search,
+        )

@@ -33,6 +33,7 @@ class GenerationTrace:
     model: str
     temperature: float
     max_tokens: int
+    provider: str = ""
 
 
 @dataclass
@@ -80,16 +81,16 @@ class LLMClient:
 
         messages = list(chat_history) + [{"role": "user", "content": user_turn}]
 
-        if self.config.llm_provider == "openrouter":
+        provider = self.config.llm_provider.lower().strip()
+
+        if provider == "openrouter":
             import requests
+            if not self.api_key:
+                raise ValueError("OpenRouter API key is required.")
             headers = {
                 "Authorization": f"Bearer {self.api_key}",
-                "Content-Type": "application/json"
+                "Content-Type": "application/json",
             }
-            # OpenRouter recommends passing an HTTP referer and X-Title for ranking (optional but good practice)
-            # headers["HTTP-Referer"] = "YOUR_SITE_URL"
-            # headers["X-Title"] = "YOUR_APP_NAME"
-            
             openrouter_messages = [{"role": "system", "content": system_prompt}] + messages
             response = requests.post(
                 "https://openrouter.ai/api/v1/chat/completions",
@@ -100,11 +101,26 @@ class LLMClient:
                     "temperature": self.config.temperature,
                     "max_tokens": self.config.max_tokens,
                 },
-                timeout=120
+                timeout=120,
             )
             response.raise_for_status()
             answer_text = response.json()["choices"][0]["message"]["content"].strip()
-        else:
+        elif provider == "claude":
+            if not self.api_key:
+                raise ValueError("Anthropic API key is required for Claude.")
+            client = anthropic.Anthropic(api_key=self.api_key, timeout=120.0)
+            response = client.messages.create(
+                model=self.config.llm_model,
+                max_tokens=self.config.max_tokens,
+                temperature=self.config.temperature,
+                system=system_prompt,
+                messages=messages,
+            )
+            text_parts = [
+                block.text for block in response.content if getattr(block, "type", None) == "text"
+            ]
+            answer_text = "\n".join(text_parts).strip()
+        elif provider == "ollama":
             import requests
             ollama_messages = [{"role": "system", "content": system_prompt}] + messages
             response = requests.post(
@@ -115,13 +131,18 @@ class LLMClient:
                     "stream": False,
                     "options": {
                         "temperature": self.config.temperature,
-                        "num_ctx": 4096
-                    }
+                        "num_ctx": 4096,
+                    },
                 },
                 timeout=120,
             )
             response.raise_for_status()
             answer_text = response.json().get("message", {}).get("content", "").strip()
+        else:
+            raise ValueError(
+                f"Unsupported LLM provider '{self.config.llm_provider}'. "
+                "Supported providers: 'openrouter', 'claude', 'ollama'."
+            )
 
         # --- Output Sanitization ---
         # Some weaker models leak the prompt markers. We strip them here.
@@ -137,5 +158,6 @@ class LLMClient:
             model=self.config.llm_model,
             temperature=self.config.temperature,
             max_tokens=self.config.max_tokens,
+            provider=provider,
         )
         return GenerationResult(answer=answer_text, trace=trace)

@@ -1,6 +1,22 @@
-streamlit>=1.38
-pypdf>=4.0
+# --- Core RAG pipeline ---
 sentence-transformers>=3.0
 faiss-cpu>=1.8
-anthropic>=0.40
+pypdf>=4.0
+python-docx>=1.1.0
 numpy>=1.26
+
+# --- Backend API ---
+fastapi>=0.115.0
+uvicorn>=0.30.0
+pydantic>=2.0
+python-multipart>=0.0.9
+
+# --- LLM integrations ---
+anthropic>=0.40
+requests>=2.31
+
+# --- Frontend UI ---
+streamlit>=1.38.0
+
+# --- Utilities ---
+python-dotenv>=1.0

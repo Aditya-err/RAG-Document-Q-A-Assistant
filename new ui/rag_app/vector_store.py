@@ -30,7 +30,9 @@ of a running session, which already satisfies "persist during the
 application session" — save/load is an extra capability for durability.
 """
 
+import os
 import pickle
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional, Tuple
@@ -45,6 +47,11 @@ from chunker import Chunk
 class RetrievedChunk:
     chunk: Chunk
     score: float
+
+
+class VectorStoreLoadError(Exception):
+    """Raised when a persisted vector store is corrupted or incompatible."""
+    pass
 
 
 class VectorStore:
@@ -129,18 +136,69 @@ class VectorStore:
 
     # -------------------------------------------------------- persistence
     def save(self, path: str) -> None:
-        Path(path).mkdir(parents=True, exist_ok=True)
-        faiss.write_index(self._index, str(Path(path) / "index.faiss"))
-        with open(Path(path) / "chunks.pkl", "wb") as f:
-            pickle.dump(self._chunks, f)
+        """Atomically persist the FAISS index and chunk metadata to disk."""
+        target_dir = Path(path)
+        target_dir.mkdir(parents=True, exist_ok=True)
+        index_path = target_dir / "index.faiss"
+        chunks_path = target_dir / "chunks.pkl"
+
+        # Write to temporary files in the same directory and atomically replace
+        # so an interrupted save never corrupts existing persisted data.
+        fd_idx, tmp_idx = tempfile.mkstemp(dir=target_dir, prefix=".index_", suffix=".tmp")
+        os.close(fd_idx)
+        fd_chk, tmp_chk = tempfile.mkstemp(dir=target_dir, prefix=".chunks_", suffix=".tmp")
+        os.close(fd_chk)
+        try:
+            faiss.write_index(self._index, tmp_idx)
+            with open(tmp_chk, "wb") as f:
+                pickle.dump(self._chunks, f)
+            os.replace(tmp_idx, index_path)
+            os.replace(tmp_chk, chunks_path)
+        except Exception:
+            for tmp in (tmp_idx, tmp_chk):
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+            raise
 
     @classmethod
     def load(cls, path: str, dimension: int) -> "VectorStore":
+        """Load a persisted VectorStore, raising VectorStoreLoadError on
+        corruption, partial files, or embedding dimension mismatch."""
         store = cls(dimension)
-        index_path = Path(path) / "index.faiss"
-        chunks_path = Path(path) / "chunks.pkl"
-        if index_path.exists() and chunks_path.exists():
-            store._index = faiss.read_index(str(index_path))
+        target_dir = Path(path)
+        index_path = target_dir / "index.faiss"
+        chunks_path = target_dir / "chunks.pkl"
+
+        if not index_path.exists() and not chunks_path.exists():
+            return store
+
+        if index_path.exists() != chunks_path.exists():
+            raise VectorStoreLoadError(
+                f"Incomplete persisted vector store in '{target_dir}': "
+                "one of index.faiss or chunks.pkl is missing."
+            )
+
+        try:
+            loaded_index = faiss.read_index(str(index_path))
             with open(chunks_path, "rb") as f:
-                store._chunks = pickle.load(f)
+                loaded_chunks = pickle.load(f)
+        except Exception as e:
+            raise VectorStoreLoadError(
+                f"Failed to read persisted vector store from '{target_dir}': {e}"
+            ) from e
+
+        if loaded_index.d != dimension:
+            raise VectorStoreLoadError(
+                f"Persisted index dimension ({loaded_index.d}) does not match "
+                f"current embedding model dimension ({dimension})."
+            )
+
+        if not isinstance(loaded_chunks, list) or loaded_index.ntotal != len(loaded_chunks):
+            raise VectorStoreLoadError(
+                f"Persisted index count ({loaded_index.ntotal}) does not match "
+                f"chunk metadata count ({len(loaded_chunks) if isinstance(loaded_chunks, list) else 'invalid'})."
+            )
+
+        store._index = loaded_index
+        store._chunks = loaded_chunks
         return store

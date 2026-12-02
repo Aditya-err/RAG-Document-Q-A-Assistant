@@ -1,40 +1,79 @@
 import sys
 import os
+from pathlib import Path
 
 # Add parent dir to path so we can import config, rag_pipeline, etc.
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+APP_DIR = Path(__file__).resolve().parent.parent
+sys.path.append(str(APP_DIR))
 
 from fastapi import FastAPI, File, UploadFile, HTTPException
 from typing import List
 from backend.schemas import (
-    IngestResponse, AskRequest, AskResponse, RetrievedChunkSchema, 
+    HealthResponse, IngestResponse, AskRequest, AskResponse, RetrievedChunkSchema, 
     RetrievalTraceSchema, GenerationTraceSchema, FullTraceSchema
 )
 from config import RAGConfig
 from embeddings import EmbeddingModel
 from rag_pipeline import RAGPipeline
+from vector_store import VectorStoreLoadError
 from dotenv import load_dotenv
 
-load_dotenv(r"D:\project\RAG Document Q&A Assistant\files\rag_qa_assistant\rag_qa_assistant\.env")
+load_dotenv(APP_DIR / ".env")
 
 app = FastAPI(title="Document Intelligence API")
 
 # Global pipeline state
 pipeline: RAGPipeline = None
+vector_store_load_error: str | None = None
+
+
+def get_vector_store_dir() -> Path:
+    return Path(os.environ.get("VECTOR_STORE_DIR", str(APP_DIR / "vector_store_data")))
+
 
 @app.on_event("startup")
 def startup_event():
-    global pipeline
+    global pipeline, vector_store_load_error
     print("Initializing ML models...")
     config = RAGConfig()
     embed_model = EmbeddingModel(config.embedding_model_name)
-    pipeline = RAGPipeline(config=config, embedding_model=embed_model)
-    if "ANTHROPIC_API_KEY" in os.environ:
+    persist_dir = str(get_vector_store_dir())
+    vector_store_load_error = None
+    try:
+        pipeline = RAGPipeline(
+            config=config, embedding_model=embed_model, persist_dir=persist_dir
+        )
+    except VectorStoreLoadError as e:
+        # Preserve existing files on disk without overwriting; run in-memory until resolved.
+        vector_store_load_error = str(e)
+        print(f"WARNING: {e}")
+        pipeline = RAGPipeline(config=config, embedding_model=embed_model, persist_dir=None)
+
+    if config.llm_provider == "openrouter" and os.environ.get("OPENROUTER_API_KEY"):
+        pipeline.set_api_key(os.environ["OPENROUTER_API_KEY"])
+    elif config.llm_provider == "claude" and os.environ.get("ANTHROPIC_API_KEY"):
         pipeline.set_api_key(os.environ["ANTHROPIC_API_KEY"])
     print("Pipeline ready.")
 
+
+@app.get("/api/health", response_model=HealthResponse)
+def health_check():
+    if pipeline is None:
+        raise HTTPException(status_code=503, detail="Pipeline not initialized")
+    stats = pipeline.stats()
+    return HealthResponse(
+        status="degraded" if vector_store_load_error else "ok",
+        documents=stats.get("total_documents", 0),
+        total_chunks=stats.get("total_chunks", 0),
+        embedding_model=pipeline.embedding_model.model_name,
+        vector_store_error=vector_store_load_error,
+    )
+
+
 @app.post("/api/ingest", response_model=IngestResponse)
 async def ingest_document(file: UploadFile = File(...)):
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="Filename is required.")
     contents = await file.read()
     result = pipeline.ingest_file(contents, file.filename)
     return IngestResponse(
@@ -67,15 +106,21 @@ def get_stats():
 
 @app.post("/api/ask", response_model=AskResponse)
 def ask_question(req: AskRequest):
-    if req.llm_provider:
-        pipeline.config.llm_provider = req.llm_provider
-    if req.llm_model:
-        pipeline.config.llm_model = req.llm_model
-    if req.api_key is not None:
-        pipeline.set_api_key(req.api_key)
-        
+    query = req.query.strip()
+    if not query:
+        raise HTTPException(status_code=400, detail="Query must not be empty.")
+
     try:
-        result = pipeline.ask(req.query, req.chat_history)
+        result = pipeline.ask(
+            query=query,
+            chat_history=req.chat_history,
+            top_k=req.top_k,
+            similarity_threshold=req.similarity_threshold,
+            temperature=req.temperature,
+            llm_provider=req.llm_provider,
+            llm_model=req.llm_model,
+            api_key=req.api_key or None,
+        )
         
         # Map to schemas
         sources = [
@@ -107,7 +152,8 @@ def ask_question(req: AskRequest):
                 num_history_turns=gt.num_history_turns,
                 model=gt.model,
                 temperature=gt.temperature,
-                max_tokens=gt.max_tokens
+                max_tokens=gt.max_tokens,
+                provider=gt.provider,
             )
             
         full_trace = FullTraceSchema(
@@ -127,6 +173,8 @@ def ask_question(req: AskRequest):
             sources=sources,
             trace=full_trace
         )
+    except (ValueError, RuntimeError) as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         import traceback
         traceback.print_exc()
