@@ -69,7 +69,7 @@ class ClientConfig:
     llm_model: str = "meta-llama/llama-3.1-8b-instruct"
     temperature: float = 0.2
     max_tokens: int = 1024
-    max_context_chars: int = 6000
+    max_context_chars: int = 12000
     refusal_phrase: str = "This information was not found in the knowledge base."
     system_prompt_template: str = ""
 
@@ -156,6 +156,22 @@ class RAGPipelineClient:
             return response.status_code == 200
         except requests.exceptions.RequestException:
             return False
+
+    def reindex(self, chunk_size: int, chunk_overlap: int) -> Dict[str, Any]:
+        payload = {"chunk_size": chunk_size, "chunk_overlap": chunk_overlap}
+        try:
+            response = requests.post(
+                f"{self.base_url}/api/reindex", json=payload, timeout=180, proxies=self._proxies
+            )
+            if response.status_code >= 400:
+                try:
+                    detail = response.json().get("detail", response.text)
+                except Exception:
+                    detail = response.text
+                return {"success": False, "error": detail}
+            return response.json()
+        except requests.exceptions.RequestException:
+            return {"success": False, "error": "Unable to reach backend processing service."}
         
     def stats(self) -> Dict[str, Any]:
         try:

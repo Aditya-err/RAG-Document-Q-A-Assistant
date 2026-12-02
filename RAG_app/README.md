@@ -1,4 +1,4 @@
-# RAG Document Q&A Assistant (`rag_app`)
+# RAG Document Q&A Assistant (`RAG_app`)
 
 ## Architecture
 

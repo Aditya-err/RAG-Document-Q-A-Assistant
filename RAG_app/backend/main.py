@@ -9,7 +9,8 @@ sys.path.append(str(APP_DIR))
 from fastapi import FastAPI, File, UploadFile, HTTPException
 from typing import List
 from backend.schemas import (
-    HealthResponse, IngestResponse, AskRequest, AskResponse, RetrievedChunkSchema, 
+    HealthResponse, IngestResponse, ReindexRequest, ReindexResponse,
+    AskRequest, AskResponse, RetrievedChunkSchema, 
     RetrievalTraceSchema, GenerationTraceSchema, FullTraceSchema
 )
 from config import RAGConfig
@@ -99,6 +100,25 @@ def delete_document(filename: str):
 def clear_knowledge_base():
     pipeline.clear_knowledge_base()
     return {"message": "Knowledge base cleared"}
+
+
+@app.post("/api/reindex", response_model=ReindexResponse)
+def reindex_documents(req: ReindexRequest):
+    if req.chunk_overlap >= req.chunk_size:
+        raise HTTPException(
+            status_code=400,
+            detail="chunk_overlap must be smaller than chunk_size.",
+        )
+    try:
+        info = pipeline.reindex_all(
+            chunk_size=req.chunk_size,
+            chunk_overlap=req.chunk_overlap,
+        )
+        return ReindexResponse(success=True, **info)
+    except (ValueError, RuntimeError) as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Re-indexing failed: {e}")
 
 @app.get("/api/stats")
 def get_stats():

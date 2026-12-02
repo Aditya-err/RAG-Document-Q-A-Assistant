@@ -32,6 +32,40 @@ if not st.session_state.get("_env_loaded"):
 
 from pipeline_client import RAGPipelineClient
 
+_THEMES = {
+    "dark": {
+        "bg": "#0B0F14",
+        "sb": "#10161F",
+        "card": "#151C26",
+        "surf": "#1B2430",
+        "surf_h": "#222D3D",
+        "bdr": "#263244",
+        "txt": "#F1F5F9",
+        "txt2": "#94A3B8",
+        "txt3": "#64748B",
+        "green": "#10B981",
+        "cyan": "#38BDF8",
+        "shadow": "0 1px 2px rgba(0, 0, 0, 0.28)",
+    },
+    "light": {
+        "bg": "#F5F4F0",
+        "sb": "#EAE8E1",
+        "card": "#FFFFFF",
+        "surf": "#EFECE6",
+        "surf_h": "#E4E0D6",
+        "bdr": "#D8D3C7",
+        "txt": "#1F2937",
+        "txt2": "#4B5563",
+        "txt3": "#6B7280",
+        "green": "#10B981",
+        "cyan": "#0284C7",
+        "shadow": "0 1px 2px rgba(15, 23, 42, 0.06)",
+    },
+}
+
+_qp_theme = st.query_params.get("theme", "dark")
+_initial_theme = _qp_theme if _qp_theme in _THEMES else "dark"
+
 # ── Session state ─────────────────────────────────────────────────────────────
 _DEFAULTS = {
     "chat_history": [],
@@ -44,7 +78,12 @@ _DEFAULTS = {
     "top_k": 4,
     "similarity_threshold": 0.15,
     "temperature": 0.2,
+    "chunk_size": 1000,
+    "chunk_overlap": 150,
+    "applied_chunk_size": 1000,
+    "applied_chunk_overlap": 150,
     "dev_mode": False,
+    "theme": _initial_theme,
     "conversations": {},
     "active_conv_id": None,
     "conv_counter": 0,
@@ -54,6 +93,9 @@ _DEFAULTS = {
 for _k, _v in _DEFAULTS.items():
     if _k not in st.session_state:
         st.session_state[_k] = _v
+
+if st.query_params.get("theme") != st.session_state.theme:
+    st.query_params["theme"] = st.session_state.theme
 
 
 # ── Pipeline singleton ────────────────────────────────────────────────────────
@@ -67,6 +109,8 @@ def get_pipeline() -> RAGPipelineClient:
     p.config.top_k = st.session_state.top_k
     p.config.similarity_threshold = st.session_state.similarity_threshold
     p.config.temperature = st.session_state.temperature
+    p.config.chunk_size = st.session_state.chunk_size
+    p.config.chunk_overlap = st.session_state.chunk_overlap
     return p
 
 
@@ -257,59 +301,93 @@ def _render_sources(sources: list) -> None:
             )
 
 
-def _render_message_actions(msg: dict, idx: int) -> None:
-    """Render Like / Dislike / Copy / Read-Aloud buttons with safe JSON escaping."""
-    mid = msg.get("id", str(idx))
-    fb = msg.get("feedback")
-    safe_js_text = json.dumps(msg.get("content", ""))
+def _inject_clipboard_copy(text: str) -> None:
+    """Trigger browser clipboard copy via a hidden 0px script when Copy is clicked."""
+    safe_js_text = json.dumps(text)
+    components.html(
+        f"""
+        <script>
+        (function() {{
+            const text = {safe_js_text};
+            if (navigator.clipboard && window.isSecureContext) {{
+                navigator.clipboard.writeText(text).catch(() => fallbackCopy(text));
+            }} else {{
+                fallbackCopy(text);
+            }}
+            function fallbackCopy(t) {{
+                const ta = document.createElement('textarea');
+                ta.value = t;
+                ta.style.position = 'fixed';
+                ta.style.left = '-9999px';
+                document.body.appendChild(ta);
+                ta.select();
+                try {{ document.execCommand('copy'); }} catch (e) {{}}
+                document.body.removeChild(ta);
+            }}
+        }})();
+        </script>
+        """,
+        height=0,
+    )
 
-    a1, a2, a3, a4, _ = st.columns([0.07, 0.07, 0.07, 0.07, 0.72])
+
+def _regenerate_from_index(assistant_idx: int) -> None:
+    """Trim conversation back to the user prompt before `assistant_idx` and re-queue it."""
+    if assistant_idx <= 0 or assistant_idx >= len(st.session_state.messages):
+        return
+    prev_user_idx = assistant_idx - 1
+    if st.session_state.messages[prev_user_idx].get("role") != "user":
+        return
+    prompt = st.session_state.messages[prev_user_idx]["content"]
+    st.session_state.messages = st.session_state.messages[:prev_user_idx]
+    st.session_state.chat_history = [
+        {"role": m["role"], "content": m["content"]}
+        for m in st.session_state.messages
+    ]
+    _save()
+    st.session_state._pending_msg = prompt
+    st.rerun()
+
+
+@st.fragment
+def _render_message_actions(msg_idx: int) -> None:
+    """Aligned Like / Dislike / Copy / Regenerate actions inside an isolated fragment."""
+    if msg_idx < 0 or msg_idx >= len(st.session_state.messages):
+        return
+    msg = st.session_state.messages[msg_idx]
+    mid = msg.get("id", str(msg_idx))
+    fb = msg.get("feedback")
+
+    a1, a2, a3, a4, _ = st.columns([0.08, 0.08, 0.08, 0.08, 0.68])
     with a1:
-        if st.button("👍" if fb == "like" else "👍🏻", key=f"lk_{mid}", type="tertiary", help="Helpful"):
+        if st.button(
+            "👍" if fb == "like" else "👍🏻",
+            key=f"lk_{mid}",
+            type="tertiary",
+            help="Helpful",
+        ):
             msg["feedback"] = None if fb == "like" else "like"
-            st.rerun()
+            _save()
+            st.toast("Marked helpful" if msg["feedback"] == "like" else "Feedback cleared")
+            st.rerun(scope="fragment")
     with a2:
-        if st.button("👎" if fb == "dislike" else "👎🏻", key=f"dl_{mid}", type="tertiary", help="Not helpful"):
+        if st.button(
+            "👎" if fb == "dislike" else "👎🏻",
+            key=f"dl_{mid}",
+            type="tertiary",
+            help="Not helpful",
+        ):
             msg["feedback"] = None if fb == "dislike" else "dislike"
-            st.rerun()
+            _save()
+            st.toast("Feedback recorded" if msg["feedback"] == "dislike" else "Feedback cleared")
+            st.rerun(scope="fragment")
     with a3:
-        components.html(
-            f"""
-            <style>body{{margin:0;overflow:hidden;background:transparent;}}
-            button{{background:transparent;border:none;width:28px;height:28px;padding:0;
-                   border-radius:6px;color:#8E8E8E;cursor:pointer;font-size:15px;transition:.15s;
-                   display:flex;align-items:center;justify-content:center;}}
-            button:hover{{background:rgba(255,255,255,.08);color:#ECECEC;}}</style>
-            <button onclick="navigator.clipboard.writeText({safe_js_text});
-                this.style.color='#10A37F';
-                setTimeout(()=>this.style.color='#8E8E8E',1800);" title="Copy">📋</button>
-            """,
-            height=28,
-        )
+        if st.button("📋", key=f"cp_{mid}", type="tertiary", help="Copy answer"):
+            _inject_clipboard_copy(msg.get("content", ""))
+            st.toast("Copied to clipboard!")
     with a4:
-        components.html(
-            f"""
-            <style>body{{margin:0;overflow:hidden;background:transparent;}}
-            button{{background:transparent;border:none;width:28px;height:28px;padding:0;
-                   border-radius:6px;color:#8E8E8E;cursor:pointer;font-size:15px;transition:.15s;
-                   display:flex;align-items:center;justify-content:center;}}
-            button:hover{{background:rgba(255,255,255,.08);color:#ECECEC;}}</style>
-            <button id="tts-btn" onclick="
-                const btn = document.getElementById('tts-btn');
-                if(window.speechSynthesis.speaking) {{
-                    window.speechSynthesis.cancel();
-                    btn.innerText = '🔊';
-                    btn.style.color = '#8E8E8E';
-                }} else {{
-                    const u = new SpeechSynthesisUtterance({safe_js_text});
-                    window.speechSynthesis.speak(u);
-                    btn.innerText = '⏹️';
-                    btn.style.color = '#10A37F';
-                    u.onend = () => {{ btn.innerText = '🔊'; btn.style.color = '#8E8E8E'; }};
-                }}" title="Read Aloud">🔊</button>
-            """,
-            height=28,
-        )
+        if st.button("🔄", key=f"rg_{mid}", type="tertiary", help="Regenerate answer"):
+            _regenerate_from_index(msg_idx)
 
 
 def _handle_uploads(uploads) -> None:
@@ -335,80 +413,101 @@ def _handle_uploads(uploads) -> None:
 
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-# CSS — Linear / AI SaaS dark theme
+# CSS — Dynamic Light / Dark AI SaaS Theme
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-st.markdown("""
+_T = _THEMES[st.session_state.theme]
+st.markdown(f"""
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
 
-:root {
-    --bg:     #0B0F14;
-    --sb:     #10161F;
-    --card:   #151C26;
-    --surf:   #1B2430;
-    --surf-h: #222D3D;
-    --bdr:    #263244;
-    --txt:    #F1F5F9;
-    --txt2:   #94A3B8;
-    --txt3:   #64748B;
-    --green:  #10B981;
-    --cyan:   #38BDF8;
-    --shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
-}
+:root {{
+    --bg:     {_T["bg"]};
+    --sb:     {_T["sb"]};
+    --card:   {_T["card"]};
+    --surf:   {_T["surf"]};
+    --surf-h: {_T["surf_h"]};
+    --bdr:    {_T["bdr"]};
+    --txt:    {_T["txt"]};
+    --txt2:   {_T["txt2"]};
+    --txt3:   {_T["txt3"]};
+    --green:  {_T["green"]};
+    --cyan:   {_T["cyan"]};
+    --shadow: {_T["shadow"]};
+}}
 
-#MainMenu, footer, [data-testid="stDecoration"], [data-testid="stToolbar"] { display:none !important; }
-[data-testid="stHeader"] { background:transparent !important; }
+#MainMenu, footer, [data-testid="stDecoration"], [data-testid="stToolbar"] {{ display:none !important; }}
+[data-testid="stHeader"] {{ background:transparent !important; }}
 
-[data-testid="stSidebar"] {
+[data-testid="stSidebar"] {{
     background:var(--sb) !important;
     border-right:1px solid var(--bdr) !important;
-}
-[data-testid="stSidebarContent"] {
+}}
+[data-testid="stSidebarContent"] {{
     padding:16px 12px !important;
     overflow-x:hidden !important;
-}
+}}
 
-html, body, .stApp {
+html, body, .stApp, [data-testid="stBottom"], [data-testid="stBottom"] > div {{
     background:var(--bg) !important;
     color:var(--txt) !important;
     font-family:'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif !important;
-}
+}}
 
-.main .block-container {
+p, span, label, h1, h2, h3, h4, li {{
+    color:var(--txt);
+}}
+[data-testid="stCaptionContainer"] p {{
+    color:var(--txt2) !important;
+}}
+
+.main .block-container {{
     max-width:860px !important;
     margin:0 auto !important;
     padding:1.75rem 1.25rem 3rem 1.25rem !important;
-}
+}}
 
-hr {
+hr {{
     border-color:var(--bdr) !important;
     margin:14px 0 !important;
-}
+}}
 
-/* ── Chat messages & buttons ── */
-[data-testid="stChatMessage"] {
+/* ── Chat messages, composer & buttons ── */
+[data-testid="stChatMessage"] {{
     background:transparent !important;
     border:none !important;
     padding:0.85rem 0 !important;
-}
-[data-testid="stChatMessageAvatarUser"] { background:var(--surf) !important; border:1px solid var(--bdr) !important; }
-[data-testid="stChatMessageAvatarAssistant"] { background:var(--green) !important; color:#0B0F14 !important; }
+}}
+[data-testid="stChatMessageAvatarUser"] {{ background:var(--surf) !important; border:1px solid var(--bdr) !important; color:var(--txt) !important; }}
+[data-testid="stChatMessageAvatarAssistant"] {{ background:var(--green) !important; color:#FFFFFF !important; }}
 
-[data-testid="stChatMessage"] .stButton > button {
+[data-testid="stChatInput"] {{
+    background:var(--card) !important;
+    border:1px solid var(--bdr) !important;
+    border-radius:14px !important;
+}}
+[data-testid="stChatInput"] textarea {{
+    color:var(--txt) !important;
+}}
+
+[data-testid="stChatMessage"] .stButton > button {{
     background:transparent !important;
     border:none !important;
-    padding:4px !important;
+    padding:4px 6px !important;
     margin:0 !important;
     box-shadow:none !important;
-    min-height:auto !important;
+    min-height:28px !important;
+    height:28px !important;
     width:auto !important;
-}
-[data-testid="stChatMessage"] .stButton > button:hover {
-    background:rgba(241,245,249,0.08) !important;
-}
+    color:var(--txt2) !important;
+    border-radius:6px !important;
+}}
+[data-testid="stChatMessage"] .stButton > button:hover {{
+    background:var(--surf) !important;
+    color:var(--txt) !important;
+}}
 
 /* ── Sidebar navigation & buttons ── */
-[data-testid="stSidebar"] .stButton > button {
+[data-testid="stSidebar"] .stButton > button {{
     background:transparent !important;
     border:1px solid transparent !important;
     color:var(--txt2) !important;
@@ -424,51 +523,51 @@ hr {
     white-space:nowrap !important;
     overflow:hidden !important;
     text-overflow:ellipsis !important;
-}
-[data-testid="stSidebar"] .stButton > button:hover {
+}}
+[data-testid="stSidebar"] .stButton > button:hover {{
     background:var(--surf) !important;
     color:var(--txt) !important;
-}
-[data-testid="stSidebar"] .stButton > button[kind="primary"] {
+}}
+[data-testid="stSidebar"] .stButton > button[kind="primary"] {{
     background:var(--card) !important;
     color:var(--txt) !important;
     border:1px solid var(--bdr) !important;
     border-left:3px solid var(--green) !important;
     box-shadow:var(--shadow) !important;
-}
-[data-testid="stSidebar"] .stButton > button[kind="primary"]:hover {
+}}
+[data-testid="stSidebar"] .stButton > button[kind="primary"]:hover {{
     background:var(--surf) !important;
     border-color:var(--bdr) !important;
     border-left-color:var(--green) !important;
-}
+}}
 
 /* ── Inputs, cards, expanders ── */
-.stTextInput input, .stSelectbox > div > div {
+.stTextInput input, .stSelectbox > div > div {{
     background:var(--card) !important;
     border:1px solid var(--bdr) !important;
     color:var(--txt) !important;
     border-radius:10px !important;
-}
-.stTextInput input:focus {
+}}
+.stTextInput input:focus {{
     border-color:var(--cyan) !important;
     box-shadow:0 0 0 1px rgba(56,189,248,0.25) !important;
-}
-[data-testid="stFileUploader"] {
+}}
+[data-testid="stFileUploader"] {{
     background:var(--card) !important;
     border:1px dashed var(--bdr) !important;
     border-radius:10px !important;
     padding:12px !important;
-}
-[data-testid="stExpander"] {
+}}
+[data-testid="stExpander"] {{
     background:var(--card) !important;
     border:1px solid var(--bdr) !important;
     border-radius:10px !important;
     margin-top:6px !important;
     box-shadow:var(--shadow) !important;
-}
-[data-testid="stExpander"] summary { color:var(--txt2) !important; font-size:13px !important; }
+}}
+[data-testid="stExpander"] summary {{ color:var(--txt2) !important; font-size:13px !important; }}
 
-.sug-wrap > div > button {
+.sug-wrap > div > button {{
     background:var(--card) !important;
     border:1px solid var(--bdr) !important;
     border-radius:12px !important;
@@ -478,38 +577,39 @@ hr {
     transition:border-color .15s ease, background .15s ease !important;
     box-shadow:var(--shadow) !important;
     width:100% !important;
-}
-.sug-wrap > div > button:hover {
+    color:var(--txt) !important;
+}}
+.sug-wrap > div > button:hover {{
     border-color:var(--green) !important;
     background:var(--surf) !important;
-}
+}}
 
 /* ── Sidebar custom components ── */
-.sb-brand {
+.sb-brand {{
     display:flex;
     align-items:center;
     gap:10px;
     padding:4px 4px 14px 4px;
     border-bottom:1px solid var(--bdr);
     margin-bottom:12px;
-}
-.sb-logo {
+}}
+.sb-logo {{
     width:32px;
     height:32px;
     border-radius:8px;
     background:var(--green);
-    color:#0B0F14;
+    color:#FFFFFF;
     display:flex;
     align-items:center;
     justify-content:center;
     font-weight:700;
     font-size:13px;
     flex-shrink:0;
-}
-.sb-title { font-size:14px; font-weight:600; color:var(--txt); line-height:1.2; }
-.sb-sub   { font-size:11px; color:var(--txt2); margin-top:2px; }
+}}
+.sb-title {{ font-size:14px; font-weight:600; color:var(--txt); line-height:1.2; }}
+.sb-sub   {{ font-size:11px; color:var(--txt2); margin-top:2px; }}
 
-.sb-status {
+.sb-status {{
     display:flex;
     align-items:center;
     gap:8px;
@@ -521,37 +621,37 @@ hr {
     font-weight:500;
     color:var(--txt);
     margin:6px 0 4px 0;
-}
-.dot-on  { width:8px; height:8px; border-radius:50%; background:var(--green); flex-shrink:0; }
-.dot-off { width:8px; height:8px; border-radius:50%; background:#EF4444; flex-shrink:0; }
+}}
+.dot-on  {{ width:8px; height:8px; border-radius:50%; background:var(--green); flex-shrink:0; }}
+.dot-off {{ width:8px; height:8px; border-radius:50%; background:#EF4444; flex-shrink:0; }}
 
-.sb-card {
+.sb-card {{
     padding:10px 12px;
     border-radius:10px;
     background:var(--card);
     border:1px solid var(--bdr);
     margin-bottom:8px;
     box-shadow:var(--shadow);
-}
-.sb-card-label {
+}}
+.sb-card-label {{
     font-size:10.5px;
     font-weight:600;
     letter-spacing:.05em;
     text-transform:uppercase;
     color:var(--txt3);
     margin-bottom:4px;
-}
-.sb-card-value { font-size:12.5px; font-weight:600; color:var(--txt); }
-.sb-card-meta  { font-size:11.5px; color:var(--txt2); margin-top:3px; word-break:break-word; }
-.sb-model-code {
+}}
+.sb-card-value {{ font-size:12.5px; font-weight:600; color:var(--txt); }}
+.sb-card-meta  {{ font-size:11.5px; color:var(--txt2); margin-top:3px; word-break:break-word; }}
+.sb-model-code {{
     font-size:11px;
     color:var(--cyan);
     background:var(--surf);
     padding:1px 5px;
     border-radius:4px;
-}
+}}
 
-.sec-label {
+.sec-label {{
     font-size:10.5px;
     font-weight:600;
     letter-spacing:.06em;
@@ -559,13 +659,13 @@ hr {
     color:var(--txt3);
     padding:14px 4px 6px;
     display:block;
-}
-.src-card {
+}}
+.src-card {{
     border-left:2px solid var(--green);
     padding:4px 0 4px 12px;
     margin-bottom:12px;
-}
-.src-doc {
+}}
+.src-doc {{
     font-weight:600;
     font-size:13px;
     color:var(--txt);
@@ -574,8 +674,8 @@ hr {
     align-items:center;
     gap:8px;
     flex-wrap:wrap;
-}
-.score-badge {
+}}
+.score-badge {{
     font-size:11px;
     font-weight:600;
     color:var(--green);
@@ -583,17 +683,17 @@ hr {
     border:1px solid rgba(16,185,129,0.3);
     border-radius:999px;
     padding:1px 8px;
-}
-.src-txt { font-size:13px; color:var(--txt2); line-height:1.5; }
-.doc-row {
+}}
+.src-txt {{ font-size:13px; color:var(--txt2); line-height:1.5; }}
+.doc-row {{
     background:var(--card);
     border:1px solid var(--bdr);
     border-radius:10px;
     padding:10px 14px;
     margin-bottom:8px;
     box-shadow:var(--shadow);
-}
-.fmt-badge {
+}}
+.fmt-badge {{
     font-size:11px;
     font-weight:600;
     color:var(--cyan);
@@ -602,11 +702,11 @@ hr {
     border-radius:6px;
     padding:2px 7px;
     margin-left:6px;
-}
+}}
 
-@media (max-width: 768px) {
-    .main .block-container { padding:1rem 0.75rem 2.5rem 0.75rem !important; }
-}
+@media (max-width: 768px) {{
+    .main .block-container {{ padding:1rem 0.75rem 2.5rem 0.75rem !important; }}
+}}
 </style>
 """, unsafe_allow_html=True)
 
@@ -720,6 +820,18 @@ with st.sidebar:
         help="Show RAG Trace (timings, retrieved chunks, context, and generation details) under each answer.",
     )
 
+    is_light = st.toggle(
+        "Light Mode",
+        value=(st.session_state.theme == "light"),
+        key="sidebar_theme_toggle",
+        help="Switch between Dark Mode and Claude-inspired warm Light Mode.",
+    )
+    new_theme = "light" if is_light else "dark"
+    if new_theme != st.session_state.theme:
+        st.session_state.theme = new_theme
+        st.query_params["theme"] = new_theme
+        st.rerun()
+
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # VIEWS
@@ -752,10 +864,10 @@ if st.session_state.view == "chat":
     if not st.session_state.messages and not st.session_state._pending_msg:
         st.markdown(
             '<div style="text-align:center;padding:70px 0 32px;">'
-            '<h1 style="font-size:28px;font-weight:600;color:#ECECEC;margin:0;">'
+            '<h1 style="font-size:28px;font-weight:600;color:var(--txt);margin:0;">'
             "What's on the agenda today?"
             '</h1>'
-            '<p style="color:#858585;font-size:14px;margin-top:8px;">'
+            '<p style="color:var(--txt2);font-size:14px;margin-top:8px;">'
             "Upload documents and ask grounded questions with source citations."
             '</p></div>',
             unsafe_allow_html=True,
@@ -796,17 +908,18 @@ if st.session_state.view == "chat":
                     mid = msg.get("id", str(idx))
                     if st.session_state.dev_mode and msg.get("trace"):
                         render_rag_trace(msg["trace"], sources, msg_key=mid)
-                    _render_message_actions(msg, idx)
+                    _render_message_actions(idx)
 
-    # ── Process pending query ─────────────────────────────────────────────────
-    if st.session_state._pending_msg:
-        prompt = st.session_state._pending_msg
-        st.session_state._pending_msg = None
-
+    def _process_user_query(prompt: str) -> None:
+        """Process a single user query inline without redundant trailing reruns."""
+        prompt = prompt.strip()
+        if not prompt:
+            return
         if not st.session_state.active_conv_id:
             _new_conv()
 
         pipeline = get_pipeline()
+        prior_history = list(st.session_state.chat_history)
         st.session_state.messages.append({"role": "user", "content": prompt})
 
         with st.chat_message("user"):
@@ -822,7 +935,7 @@ if st.session_state.view == "chat":
                 try:
                     with st.status("Generating response...", expanded=True) as status:
                         st.write("Searching knowledge base...")
-                        result = pipeline.ask(query=prompt, chat_history=st.session_state.chat_history)
+                        result = pipeline.ask(query=prompt, chat_history=prior_history)
                         status.update(label="Response generated", state="complete", expanded=False)
 
                     st.markdown(result.answer)
@@ -847,16 +960,23 @@ if st.session_state.view == "chat":
                         }
                         for s in result.sources
                     ]
+                    trace_dict = _trace_to_dict(result.trace)
+                    msg_id = f"m{int(time.time() * 1000)}"
                     st.session_state.messages.append({
-                        "id": f"m{int(time.time() * 1000)}",
+                        "id": msg_id,
                         "role": "assistant",
                         "content": result.answer,
                         "sources": srcs,
                         "feedback": None,
                         "timing": timing_str,
-                        "trace": _trace_to_dict(result.trace),
+                        "trace": trace_dict,
                     })
                     st.session_state.last_trace = result.trace
+
+                    _render_sources(srcs)
+                    if st.session_state.dev_mode and trace_dict:
+                        render_rag_trace(trace_dict, srcs, msg_key=msg_id)
+                    _render_message_actions(len(st.session_state.messages) - 1)
                 except Exception as e:
                     ans = f"⚠️ **Error:** {e}"
                     st.error(ans)
@@ -865,15 +985,17 @@ if st.session_state.view == "chat":
         st.session_state.chat_history.append({"role": "user", "content": prompt})
         st.session_state.chat_history.append({"role": "assistant", "content": st.session_state.messages[-1]["content"]})
         _save()
-        st.rerun()
 
-    # Native responsive chat composer
+    # ── Process pending query (from suggestion cards or Regenerate) ───────────
+    if st.session_state._pending_msg:
+        pending_prompt = st.session_state._pending_msg
+        st.session_state._pending_msg = None
+        _process_user_query(pending_prompt)
+
+    # Native responsive chat composer — processes directly without extra rerun
     user_input = st.chat_input("Ask anything about your documents…")
     if user_input and user_input.strip():
-        if not st.session_state.active_conv_id:
-            _new_conv()
-        st.session_state._pending_msg = user_input.strip()
-        st.rerun()
+        _process_user_query(user_input)
 
 
 # ── LIBRARY ───────────────────────────────────────────────────────────────────
@@ -931,7 +1053,7 @@ elif st.session_state.view == "documents":
                 st.markdown(
                     f'<div class="doc-row">📄 <b>{d}</b>'
                     f'<span class="fmt-badge">{ext}</span>'
-                    f'<span style="color:#858585;font-size:12px;margin-left:10px;">{n_chunks} chunk{"s" if n_chunks != 1 else ""}</span>'
+                    f'<span style="color:var(--txt2);font-size:12px;margin-left:10px;">{n_chunks} chunk{"s" if n_chunks != 1 else ""}</span>'
                     f'</div>',
                     unsafe_allow_html=True,
                 )
@@ -990,9 +1112,9 @@ elif st.session_state.view == "settings":
         top_k_val = st.slider(
             "Top-K Chunks",
             min_value=1,
-            max_value=15,
+            max_value=30,
             value=int(st.session_state.top_k),
-            help="How many of the most relevant document chunks to retrieve and pass to the AI.",
+            help="How many of the most relevant document chunks to retrieve and pass to the AI (1–30).",
         )
         sim_val = st.slider(
             "Similarity Threshold",
@@ -1011,26 +1133,80 @@ elif st.session_state.view == "settings":
             help="Controls randomness: 0.0–0.2 is best for factual Q&A; higher values make answers more creative.",
         )
 
+        st.markdown("---")
+        st.markdown("#### ✂️ Document Chunking (Characters)")
+        chunk_size_val = st.slider(
+            "Chunk Size (characters)",
+            min_value=200,
+            max_value=3000,
+            value=int(st.session_state.chunk_size),
+            step=100,
+            help="Maximum number of characters per chunk. Smaller = finer lookup; larger = more surrounding context.",
+        )
+        chunk_overlap_val = st.slider(
+            "Chunk Overlap (characters)",
+            min_value=0,
+            max_value=600,
+            value=int(st.session_state.chunk_overlap),
+            step=50,
+            help="Characters carried over between adjacent chunks so sentences aren't cut off at boundaries.",
+        )
+
         submitted = st.form_submit_button("Apply Settings", type="primary")
         if submitted:
-            prev_provider = st.session_state.llm_provider
-            cleaned_model = model_input.strip()
-            if selected_provider != prev_provider and (
-                not cleaned_model or cleaned_model == default_models.get(prev_provider)
-            ):
-                cleaned_model = default_models[selected_provider]
+            if chunk_overlap_val >= chunk_size_val:
+                st.error("Chunk Overlap must be smaller than Chunk Size.")
+            else:
+                prev_provider = st.session_state.llm_provider
+                cleaned_model = model_input.strip()
+                if selected_provider != prev_provider and (
+                    not cleaned_model or cleaned_model == default_models.get(prev_provider)
+                ):
+                    cleaned_model = default_models[selected_provider]
 
-            st.session_state.llm_provider = selected_provider
-            st.session_state.llm_model = cleaned_model or default_models[selected_provider]
-            st.session_state.api_key = api_key_input.strip()
-            st.session_state.top_k = top_k_val
-            st.session_state.similarity_threshold = sim_val
-            st.session_state.temperature = temp_val
-            st.session_state["_settings_saved"] = True
-            st.rerun()
+                st.session_state.llm_provider = selected_provider
+                st.session_state.llm_model = cleaned_model or default_models[selected_provider]
+                st.session_state.api_key = api_key_input.strip()
+                st.session_state.top_k = top_k_val
+                st.session_state.similarity_threshold = sim_val
+                st.session_state.temperature = temp_val
+                st.session_state.chunk_size = chunk_size_val
+                st.session_state.chunk_overlap = chunk_overlap_val
+                st.session_state["_settings_saved"] = True
+                st.rerun()
 
     if st.session_state.pop("_settings_saved", False):
         st.success(f"Settings applied! Active provider: **{st.session_state.llm_provider}** (`{st.session_state.llm_model}`).")
+
+    chunk_changed = (
+        st.session_state.chunk_size != st.session_state.applied_chunk_size
+        or st.session_state.chunk_overlap != st.session_state.applied_chunk_overlap
+    )
+    if chunk_changed:
+        st.info(
+            f"Chunk settings changed to **{st.session_state.chunk_size}** chars "
+            f"(overlap **{st.session_state.chunk_overlap}**). "
+            "Existing documents still use the previous chunking until you re-index."
+        )
+    if st.button(
+        "🔄 Re-index Library with Current Chunk Settings",
+        disabled=not cached_list_documents(),
+        key="reindex_lib_btn",
+        help="Re-chunks and re-embeds all stored documents using the current Chunk Size and Chunk Overlap.",
+    ):
+        pipe = get_pipeline()
+        with st.spinner("Re-indexing documents…"):
+            res = pipe.reindex(st.session_state.chunk_size, st.session_state.chunk_overlap)
+        if res.get("success"):
+            st.session_state.applied_chunk_size = st.session_state.chunk_size
+            st.session_state.applied_chunk_overlap = st.session_state.chunk_overlap
+            _invalidate_kb_caches()
+            st.success(
+                f"Re-indexed {res.get('documents_reindexed', 0)} document(s) into "
+                f"{res.get('total_chunks', 0)} chunks!"
+            )
+        else:
+            st.error(f"Re-indexing failed (previous index preserved): {res.get('error')}")
 
     st.markdown("---")
     st.caption(

@@ -43,8 +43,8 @@ class RAGConfig:
 
     # ---- Context construction ----
     # Hard cap on how many characters of retrieved text we stuff into the
-    # prompt, regardless of top_k, to keep prompts bounded.
-    max_context_chars: int = 6000
+    # prompt, keeping prompts bounded even when Top-K is raised up to 30.
+    max_context_chars: int = 12000
 
     # ---- Grounding behavior ----
     refusal_phrase: str = "This information was not found in the knowledge base."
@@ -55,12 +55,13 @@ class RAGConfig:
         "user's uploaded documents. Do not use outside knowledge and do not "
         "guess or invent facts.\n\n"
         "Rules:\n"
-        "1. If the answer is present in the context, answer clearly and "
-        "concisely.\n"
-        "2. If the context does not contain the answer, respond EXACTLY with: "
+        "1. Prioritize facts from the provided CONTEXT and answer clearly and concisely.\n"
+        "2. If only part of the question is answered in the CONTEXT, answer the supported "
+        "part and explicitly state which part was not found in the uploaded documents.\n"
+        "3. If none of the answer is present in the CONTEXT, respond EXACTLY with: "
         "\"{refusal_phrase}\"\n"
-        "3. NEVER fabricate document names, page numbers, or facts not "
+        "4. NEVER fabricate document names, page numbers, or facts not "
         "present in the context.\n"
-        "4. NEVER output internal labels like 'Context:', 'System:', or 'Answer:'. "
+        "5. NEVER output internal labels like 'Context:', 'System:', or 'Answer:'. "
         "Provide ONLY the final human-readable answer.\n"
     ))

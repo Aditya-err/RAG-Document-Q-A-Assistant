@@ -16,6 +16,20 @@ class IngestResponse(BaseModel):
     num_pages: int = 0
     error: Optional[str] = None
 
+
+class ReindexRequest(BaseModel):
+    chunk_size: int = Field(..., ge=100, le=4000)
+    chunk_overlap: int = Field(..., ge=0, le=1000)
+
+
+class ReindexResponse(BaseModel):
+    success: bool
+    documents_reindexed: int = 0
+    total_chunks: int = 0
+    chunk_size: int
+    chunk_overlap: int
+    error: Optional[str] = None
+
 class AskRequest(BaseModel):
     query: str = Field(..., min_length=1)
     chat_history: List[Dict[str, str]] = Field(default_factory=list)

@@ -35,7 +35,7 @@ A full-stack **Retrieval-Augmented Generation (RAG)** application built with **F
 ```text
 +----------------------------------+        HTTP / JSON        +-----------------------------------+
 |        Streamlit Frontend        | <-----------------------> |          FastAPI Backend          |
-|  new ui/rag_app/app.py           |                           |  new ui/rag_app/backend/main.py   |
+|  RAG_app/app.py                   |                           |  RAG_app/backend/main.py          |
 |  - Chat + Source Citations       |                           |  - /api/health, /api/ingest       |
 |  - Document Library              |                           |  - /api/documents, /api/stats     |
 |  - Settings & Developer Mode     |                           |  - /api/ask (thread-safe config)  |
@@ -44,7 +44,7 @@ A full-stack **Retrieval-Augmented Generation (RAG)** application built with **F
                                                                                  v
                                                                +-----------------------------------+
                                                                |           RAGPipeline             |
-                                                               |  new ui/rag_app/rag_pipeline.py   |
+                                                               |  RAG_app/rag_pipeline.py          |
                                                                +-----------------+-----------------+
                                                                                  |
         +------------------------------------------------------------------------+
@@ -77,7 +77,7 @@ A full-stack **Retrieval-Augmented Generation (RAG)** application built with **F
 
 ```powershell
 git clone https://github.com/Aditya-err/RAG-Document-Q-A-Assistant.git
-cd "RAG-Document-Q-A-Assistant\new ui\rag_app"
+cd "RAG-Document-Q-A-Assistant\RAG_app"
 
 # Create and activate a virtual environment (recommended)
 python -m venv .venv
@@ -89,7 +89,7 @@ pip install -r requirements.txt
 
 ### Environment Configuration
 
-Copy `.env.example` to `.env` inside `new ui/rag_app/` and add your key(s) if using cloud providers:
+Copy `.env.example` to `.env` inside `RAG_app/` and add your key(s) if using cloud providers:
 
 ```powershell
 copy .env.example .env
@@ -109,7 +109,7 @@ ANTHROPIC_API_KEY=your_anthropic_api_key_here
 
 ## Running the Application
 
-Open **two terminals** in `new ui/rag_app`:
+Open **two terminals** in `RAG_app`:
 
 1. **Start the FastAPI Backend** (wait for `Pipeline ready.`):
    ```powershell
@@ -157,5 +157,5 @@ Configure your provider anytime from the **Settings** page in the UI:
 Run the offline automated test suite (uses deterministic fake embeddings and mocked LLM HTTP calls—no API keys or downloads required):
 
 ```powershell
-python -m pytest "new ui/rag_app/tests" -v
+python -m pytest "RAG_app/tests" -v
 ```

@@ -31,6 +31,9 @@ UI would render:
 """
 
 from dataclasses import dataclass, field, replace
+import hashlib
+import json
+from pathlib import Path
 import threading
 import time
 from typing import List, Dict, Optional
@@ -101,9 +104,11 @@ class RAGPipeline:
         self.persist_dir = persist_dir
         self._lock = threading.RLock()
         self._api_key = ""
+        self._raw_docs: Dict[str, bytes] = {}
 
         if persist_dir:
             self.vector_store = VectorStore.load(persist_dir, dimension=embedding_model.dimension)
+            self._load_sources_from_disk()
         else:
             self.vector_store = VectorStore(dimension=embedding_model.dimension)
 
@@ -112,6 +117,79 @@ class RAGPipeline:
             self._llm_client = LLMClient(api_key="", config=config)
         else:
             self._llm_client: Optional[LLMClient] = None
+
+    def _sources_dir(self) -> Optional[Path]:
+        if not self.persist_dir:
+            return None
+        return Path(self.persist_dir) / "sources"
+
+    def _source_disk_path(self, filename: str) -> Optional[Path]:
+        sdir = self._sources_dir()
+        if not sdir:
+            return None
+        digest = hashlib.sha256(filename.encode("utf-8")).hexdigest()[:16]
+        safe_name = Path(filename).name.replace("/", "_").replace("\\", "_")
+        return sdir / f"{digest}_{safe_name}"
+
+    def _manifest_path(self) -> Optional[Path]:
+        sdir = self._sources_dir()
+        return (sdir / "manifest.json") if sdir else None
+
+    def _load_sources_from_disk(self) -> None:
+        mpath = self._manifest_path()
+        if not mpath or not mpath.exists():
+            return
+        try:
+            mapping = json.loads(mpath.read_text(encoding="utf-8"))
+            for fname, disk_name in mapping.items():
+                fpath = self._sources_dir() / disk_name
+                if fpath.exists():
+                    self._raw_docs[fname] = fpath.read_bytes()
+        except Exception:
+            pass
+
+    def _save_source_file(self, filename: str, file_bytes: bytes) -> None:
+        self._raw_docs[filename] = file_bytes
+        sdir = self._sources_dir()
+        if not sdir:
+            return
+        sdir.mkdir(parents=True, exist_ok=True)
+        fpath = self._source_disk_path(filename)
+        fpath.write_bytes(file_bytes)
+        mpath = self._manifest_path()
+        mapping = {}
+        if mpath.exists():
+            try:
+                mapping = json.loads(mpath.read_text(encoding="utf-8"))
+            except Exception:
+                mapping = {}
+        mapping[filename] = fpath.name
+        mpath.write_text(json.dumps(mapping, indent=2), encoding="utf-8")
+
+    def _delete_source_file(self, filename: str) -> None:
+        self._raw_docs.pop(filename, None)
+        mpath = self._manifest_path()
+        if not mpath or not mpath.exists():
+            return
+        try:
+            mapping = json.loads(mpath.read_text(encoding="utf-8"))
+            disk_name = mapping.pop(filename, None)
+            if disk_name:
+                fpath = self._sources_dir() / disk_name
+                if fpath.exists():
+                    fpath.unlink()
+            mpath.write_text(json.dumps(mapping, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
+    def _clear_source_files(self) -> None:
+        self._raw_docs.clear()
+        sdir = self._sources_dir()
+        if not sdir or not sdir.exists():
+            return
+        for item in sdir.iterdir():
+            if item.is_file():
+                item.unlink()
 
     def _save_store(self) -> None:
         if self.persist_dir:
@@ -165,6 +243,7 @@ class RAGPipeline:
             if filename in self.vector_store.list_documents():
                 self.vector_store.remove_document(filename)
             self.vector_store.add(vectors, chunks)
+            self._save_source_file(filename, file_bytes)
             self._save_store()
 
         return IngestResult(
@@ -181,17 +260,80 @@ class RAGPipeline:
         with self._lock:
             removed = self.vector_store.remove_document(filename)
             if removed > 0:
+                self._delete_source_file(filename)
                 self._save_store()
             return removed
 
     def clear_knowledge_base(self) -> None:
         with self._lock:
             self.vector_store.clear()
+            self._clear_source_files()
             self._save_store()
+
+    def reindex_all(self, chunk_size: int, chunk_overlap: int) -> dict:
+        """Rebuild the vector store from saved source files with new chunking
+        settings. Preserves the previous index if anything fails."""
+        if chunk_size < 100:
+            raise ValueError("chunk_size must be at least 100 characters.")
+        if chunk_overlap < 0 or chunk_overlap >= chunk_size:
+            raise ValueError("chunk_overlap must be >= 0 and smaller than chunk_size.")
+
+        with self._lock:
+            docs_snapshot = dict(self._raw_docs)
+            existing_docs = self.vector_store.list_documents()
+
+        if existing_docs and not docs_snapshot:
+            raise RuntimeError(
+                "Original document files are not available for re-indexing. "
+                "Please re-upload the documents."
+            )
+
+        new_store = VectorStore(dimension=self.embedding_model.dimension)
+        reindexed_count = 0
+
+        # Build the new index completely before touching self.vector_store
+        for fname, raw_bytes in docs_snapshot.items():
+            doc = load_document(raw_bytes, fname)
+            chunks = chunk_document(doc, chunk_size=chunk_size, chunk_overlap=chunk_overlap)
+            if chunks:
+                vectors = self.embedding_model.embed_texts([c.text for c in chunks])
+                new_store.add(vectors, chunks)
+            reindexed_count += 1
+
+        with self._lock:
+            self.vector_store = new_store
+            self.retriever.vector_store = new_store
+            self.config.chunk_size = chunk_size
+            self.config.chunk_overlap = chunk_overlap
+            self._save_store()
+            total_chunks = self.vector_store.stats()["total_chunks"]
+
+        return {
+            "documents_reindexed": reindexed_count,
+            "total_chunks": total_chunks,
+            "chunk_size": chunk_size,
+            "chunk_overlap": chunk_overlap,
+        }
 
     def stats(self) -> dict:
         with self._lock:
             return self.vector_store.stats()
+
+    @staticmethod
+    def _build_retrieval_query(query: str, chat_history: List[Dict[str, str]]) -> str:
+        """Enrich short or referential follow-up questions with the previous user
+        turn so retrieval finds relevant chunks without altering the LLM prompt."""
+        if not chat_history:
+            return query
+        words = query.strip().split()
+        referential_tokens = {"it", "its", "they", "them", "this", "that", "those", "these", "above", "more", "second", "first"}
+        is_short_or_ref = len(words) <= 7 or any(w.lower().strip("?.,!") in referential_tokens for w in words)
+        if not is_short_or_ref:
+            return query
+        for turn in reversed(chat_history):
+            if turn.get("role") == "user" and turn.get("content", "").strip():
+                return f"{turn['content'].strip()} {query}".strip()
+        return query
 
     # ------------------------------------------------------------- ask
     def ask(
@@ -228,13 +370,19 @@ class RAGPipeline:
 
         llm_client = LLMClient(api_key=effective_key, config=req_config)
 
+        retrieval_query = self._build_retrieval_query(query, chat_history)
         with self._lock:
             retrieval = self.retriever.retrieve(
-                query, top_k=req_config.top_k, min_score=req_config.similarity_threshold
+                retrieval_query, top_k=req_config.top_k, min_score=req_config.similarity_threshold
             )
 
+        # Scale context budget sensibly when Top-K is raised, capped at 24,000 chars
+        effective_max_chars = min(
+            24000,
+            max(req_config.max_context_chars, req_config.top_k * req_config.chunk_size),
+        )
         t0 = time.perf_counter()
-        built = build_context(retrieval.results, max_context_chars=req_config.max_context_chars)
+        built = build_context(retrieval.results, max_context_chars=effective_max_chars)
         final_context = built.context_text
         t_context_building = time.perf_counter() - t0
 
