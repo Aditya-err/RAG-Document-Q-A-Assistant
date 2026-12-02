@@ -32,7 +32,7 @@ A full-stack **Retrieval-Augmented Generation (RAG)** application built with **F
 
 ## Document Intelligence — System Architecture
 
-![Document Intelligence — System Architecture](docs/diagrams/system-architecture.png)
+![Document Intelligence — System Architecture](docs/diagrams/document-intelligence-system.webp)
 
 > **Interactive Architecture Diagrams (Archify):**
 > * [System Architecture](docs/diagrams/system-architecture.html) — Frontend, FastAPI, FAISS, and Multi-Provider LLM routing
