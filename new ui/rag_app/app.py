@@ -19,14 +19,16 @@ import streamlit as st
 import streamlit.components.v1 as components
 from dotenv import load_dotenv
 
-load_dotenv(os.path.join(APP_DIR, ".env"))
-
 st.set_page_config(
     page_title="Document Intelligence",
     page_icon="◈",
     layout="wide",
     initial_sidebar_state="expanded",
 )
+
+if not st.session_state.get("_env_loaded"):
+    load_dotenv(os.path.join(APP_DIR, ".env"))
+    st.session_state["_env_loaded"] = True
 
 from pipeline_client import RAGPipelineClient
 
@@ -68,14 +70,26 @@ def get_pipeline() -> RAGPipelineClient:
     return p
 
 
-@st.cache_data(ttl=10)
+@st.cache_data(ttl=30)
 def cached_list_documents():
     return get_pipeline().list_documents()
 
 
-@st.cache_data(ttl=10)
+@st.cache_data(ttl=30)
+def cached_stats() -> dict:
+    return get_pipeline().stats()
+
+
+@st.cache_data(ttl=30)
 def check_health() -> bool:
     return get_pipeline().check_health()
+
+
+def _invalidate_kb_caches() -> None:
+    """Clear cached document/stats/health data after KB mutations."""
+    cached_list_documents.clear()
+    cached_stats.clear()
+    check_health.clear()
 
 
 # ── Conversation helpers ──────────────────────────────────────────────────────
@@ -313,7 +327,7 @@ def _handle_uploads(uploads) -> None:
             else:
                 errs.append(f"{f.name} ({res.error})" if res.error else f.name)
     if uploaded_ok > 0:
-        cached_list_documents.clear()
+        _invalidate_kb_caches()
     if errs:
         st.error("Failed: " + ", ".join(errs))
     else:
@@ -321,22 +335,25 @@ def _handle_uploads(uploads) -> None:
 
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-# CSS — Responsive dark SaaS styling without fragile DOM hacks
+# CSS — Linear / AI SaaS dark theme
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 st.markdown("""
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
 
 :root {
-    --bg:     #1E1E1E;
-    --sb:     #161616;
-    --surf:   #2A2A2A;
-    --surf-h: #343434;
-    --bdr:    #3D3D3D;
-    --txt:    #ECECEC;
-    --txt2:   #B0B0B0;
-    --txt3:   #858585;
-    --green:  #10A37F;
+    --bg:     #0B0F14;
+    --sb:     #10161F;
+    --card:   #151C26;
+    --surf:   #1B2430;
+    --surf-h: #222D3D;
+    --bdr:    #263244;
+    --txt:    #F1F5F9;
+    --txt2:   #94A3B8;
+    --txt3:   #64748B;
+    --green:  #10B981;
+    --cyan:   #38BDF8;
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
 }
 
 #MainMenu, footer, [data-testid="stDecoration"], [data-testid="stToolbar"] { display:none !important; }
@@ -346,7 +363,10 @@ st.markdown("""
     background:var(--sb) !important;
     border-right:1px solid var(--bdr) !important;
 }
-[data-testid="stSidebarContent"] { padding:16px 12px !important; }
+[data-testid="stSidebarContent"] {
+    padding:16px 12px !important;
+    overflow-x:hidden !important;
+}
 
 html, body, .stApp {
     background:var(--bg) !important;
@@ -360,13 +380,19 @@ html, body, .stApp {
     padding:1.75rem 1.25rem 3rem 1.25rem !important;
 }
 
+hr {
+    border-color:var(--bdr) !important;
+    margin:14px 0 !important;
+}
+
+/* ── Chat messages & buttons ── */
 [data-testid="stChatMessage"] {
     background:transparent !important;
     border:none !important;
     padding:0.85rem 0 !important;
 }
-[data-testid="stChatMessageAvatarUser"] { background:var(--surf) !important; }
-[data-testid="stChatMessageAvatarAssistant"] { background:var(--green) !important; }
+[data-testid="stChatMessageAvatarUser"] { background:var(--surf) !important; border:1px solid var(--bdr) !important; }
+[data-testid="stChatMessageAvatarAssistant"] { background:var(--green) !important; color:#0B0F14 !important; }
 
 [data-testid="stChatMessage"] .stButton > button {
     background:transparent !important;
@@ -378,74 +404,160 @@ html, body, .stApp {
     width:auto !important;
 }
 [data-testid="stChatMessage"] .stButton > button:hover {
-    background:rgba(255,255,255,0.08) !important;
+    background:rgba(241,245,249,0.08) !important;
 }
 
+/* ── Sidebar navigation & buttons ── */
 [data-testid="stSidebar"] .stButton > button {
     background:transparent !important;
-    border:none !important;
-    color:var(--txt) !important;
-    font-size:14px !important;
+    border:1px solid transparent !important;
+    color:var(--txt2) !important;
+    font-size:13.5px !important;
     font-weight:500 !important;
     text-align:left !important;
-    padding:8px 12px !important;
+    padding:8px 10px !important;
     border-radius:8px !important;
     width:100% !important;
-    transition:background .15s ease !important;
+    transition:background .15s ease, color .15s ease, border-color .15s ease !important;
     box-shadow:none !important;
     height:auto !important;
+    white-space:nowrap !important;
+    overflow:hidden !important;
+    text-overflow:ellipsis !important;
 }
-[data-testid="stSidebar"] .stButton > button:hover { background:var(--surf-h) !important; }
-[data-testid="stSidebar"] .stButton > button[kind="primary"] {
+[data-testid="stSidebar"] .stButton > button:hover {
     background:var(--surf) !important;
-    border:1px solid var(--bdr) !important;
+    color:var(--txt) !important;
 }
-[data-testid="stSidebar"] .stButton > button[kind="primary"]:hover { border-color:var(--green) !important; }
-
-.stTextInput input, .stSelectbox > div > div {
+[data-testid="stSidebar"] .stButton > button[kind="primary"] {
+    background:var(--card) !important;
+    color:var(--txt) !important;
+    border:1px solid var(--bdr) !important;
+    border-left:3px solid var(--green) !important;
+    box-shadow:var(--shadow) !important;
+}
+[data-testid="stSidebar"] .stButton > button[kind="primary"]:hover {
     background:var(--surf) !important;
     border-color:var(--bdr) !important;
+    border-left-color:var(--green) !important;
+}
+
+/* ── Inputs, cards, expanders ── */
+.stTextInput input, .stSelectbox > div > div {
+    background:var(--card) !important;
+    border:1px solid var(--bdr) !important;
     color:var(--txt) !important;
     border-radius:10px !important;
 }
+.stTextInput input:focus {
+    border-color:var(--cyan) !important;
+    box-shadow:0 0 0 1px rgba(56,189,248,0.25) !important;
+}
 [data-testid="stFileUploader"] {
-    background:var(--surf) !important;
+    background:var(--card) !important;
     border:1px dashed var(--bdr) !important;
-    border-radius:12px !important;
+    border-radius:10px !important;
     padding:12px !important;
 }
-
 [data-testid="stExpander"] {
-    background:rgba(255,255,255,0.02) !important;
+    background:var(--card) !important;
     border:1px solid var(--bdr) !important;
     border-radius:10px !important;
     margin-top:6px !important;
+    box-shadow:var(--shadow) !important;
 }
 [data-testid="stExpander"] summary { color:var(--txt2) !important; font-size:13px !important; }
 
 .sug-wrap > div > button {
-    background:var(--surf) !important;
+    background:var(--card) !important;
     border:1px solid var(--bdr) !important;
-    border-radius:14px !important;
+    border-radius:12px !important;
     padding:16px 18px !important;
     min-height:92px !important;
     text-align:left !important;
     transition:border-color .15s ease, background .15s ease !important;
-    box-shadow:none !important;
+    box-shadow:var(--shadow) !important;
     width:100% !important;
 }
 .sug-wrap > div > button:hover {
     border-color:var(--green) !important;
-    background:var(--surf-h) !important;
+    background:var(--surf) !important;
+}
+
+/* ── Sidebar custom components ── */
+.sb-brand {
+    display:flex;
+    align-items:center;
+    gap:10px;
+    padding:4px 4px 14px 4px;
+    border-bottom:1px solid var(--bdr);
+    margin-bottom:12px;
+}
+.sb-logo {
+    width:32px;
+    height:32px;
+    border-radius:8px;
+    background:var(--green);
+    color:#0B0F14;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    font-weight:700;
+    font-size:13px;
+    flex-shrink:0;
+}
+.sb-title { font-size:14px; font-weight:600; color:var(--txt); line-height:1.2; }
+.sb-sub   { font-size:11px; color:var(--txt2); margin-top:2px; }
+
+.sb-status {
+    display:flex;
+    align-items:center;
+    gap:8px;
+    padding:7px 10px;
+    border-radius:8px;
+    background:var(--card);
+    border:1px solid var(--bdr);
+    font-size:12px;
+    font-weight:500;
+    color:var(--txt);
+    margin:6px 0 4px 0;
+}
+.dot-on  { width:8px; height:8px; border-radius:50%; background:var(--green); flex-shrink:0; }
+.dot-off { width:8px; height:8px; border-radius:50%; background:#EF4444; flex-shrink:0; }
+
+.sb-card {
+    padding:10px 12px;
+    border-radius:10px;
+    background:var(--card);
+    border:1px solid var(--bdr);
+    margin-bottom:8px;
+    box-shadow:var(--shadow);
+}
+.sb-card-label {
+    font-size:10.5px;
+    font-weight:600;
+    letter-spacing:.05em;
+    text-transform:uppercase;
+    color:var(--txt3);
+    margin-bottom:4px;
+}
+.sb-card-value { font-size:12.5px; font-weight:600; color:var(--txt); }
+.sb-card-meta  { font-size:11.5px; color:var(--txt2); margin-top:3px; word-break:break-word; }
+.sb-model-code {
+    font-size:11px;
+    color:var(--cyan);
+    background:var(--surf);
+    padding:1px 5px;
+    border-radius:4px;
 }
 
 .sec-label {
-    font-size:11px;
+    font-size:10.5px;
     font-weight:600;
     letter-spacing:.06em;
     text-transform:uppercase;
     color:var(--txt3);
-    padding:16px 4px 6px;
+    padding:14px 4px 6px;
     display:block;
 }
 .src-card {
@@ -466,25 +578,27 @@ html, body, .stApp {
 .score-badge {
     font-size:11px;
     font-weight:600;
-    color:#10A37F;
-    background:rgba(16,163,127,0.14);
-    border:1px solid rgba(16,163,127,0.3);
+    color:var(--green);
+    background:rgba(16,185,129,0.14);
+    border:1px solid rgba(16,185,129,0.3);
     border-radius:999px;
     padding:1px 8px;
 }
 .src-txt { font-size:13px; color:var(--txt2); line-height:1.5; }
 .doc-row {
-    background:var(--surf);
+    background:var(--card);
     border:1px solid var(--bdr);
     border-radius:10px;
     padding:10px 14px;
     margin-bottom:8px;
+    box-shadow:var(--shadow);
 }
 .fmt-badge {
     font-size:11px;
     font-weight:600;
-    color:var(--txt2);
-    background:var(--surf-h);
+    color:var(--cyan);
+    background:var(--surf);
+    border:1px solid var(--bdr);
     border-radius:6px;
     padding:2px 7px;
     margin-left:6px;
@@ -502,38 +616,64 @@ html, body, .stApp {
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 with st.sidebar:
     st.markdown(
-        '<div style="display:flex;align-items:center;gap:10px;padding:4px 4px 16px;">'
-        '<div style="width:30px;height:30px;border-radius:7px;background:#10A37F;color:#fff;'
-        'display:flex;align-items:center;justify-content:center;font-weight:700;font-size:13px;">DI</div>'
-        '<span style="font-size:15px;font-weight:600;">Document Intelligence</span></div>',
+        '<div class="sb-brand">'
+        '<div class="sb-logo">DI</div>'
+        '<div>'
+        '<div class="sb-title">Document Intelligence</div>'
+        '<div class="sb-sub">RAG Workspace</div>'
+        '</div>'
+        '</div>',
         unsafe_allow_html=True,
     )
 
-    if st.button("New chat", icon=":material/add:", key="new_chat_btn", use_container_width=True, type="primary"):
+    active_view = st.session_state.view
+    if st.button(
+        "New chat",
+        icon=":material/add_comment:",
+        key="new_chat_btn",
+        use_container_width=True,
+        type="primary" if active_view == "chat" else "secondary",
+    ):
         _save()
         _new_conv()
         st.rerun()
 
-    if st.button("Library", icon=":material/auto_stories:", key="nav_lib", use_container_width=True):
+    if st.button(
+        "Library",
+        icon=":material/library_books:",
+        key="nav_lib",
+        use_container_width=True,
+        type="primary" if active_view == "documents" else "secondary",
+    ):
         _save()
         st.session_state.view = "documents"
         st.rerun()
 
-    if st.button("Settings", icon=":material/settings:", key="nav_set", use_container_width=True):
+    if st.button(
+        "Settings",
+        icon=":material/tune:",
+        key="nav_set",
+        use_container_width=True,
+        type="primary" if active_view == "settings" else "secondary",
+    ):
         _save()
         st.session_state.view = "settings"
         st.rerun()
 
-    st.markdown("---")
-
     if check_health():
-        st.markdown("🟢 **Backend Connected**")
+        st.markdown(
+            '<div class="sb-status"><span class="dot-on"></span>Backend Connected</div>',
+            unsafe_allow_html=True,
+        )
     else:
-        st.markdown("🔴 **Backend Offline** — start uvicorn")
+        st.markdown(
+            '<div class="sb-status"><span class="dot-off"></span>Backend Offline</div>',
+            unsafe_allow_html=True,
+        )
 
     recents = {cid: c for cid, c in st.session_state.conversations.items() if c.get("messages")}
     if recents:
-        st.markdown('<span class="sec-label">Recent</span>', unsafe_allow_html=True)
+        st.markdown('<span class="sec-label">Recent Chats</span>', unsafe_allow_html=True)
         for cid, conv in sorted(recents.items(), key=lambda x: x[1].get("ts", ""), reverse=True)[:15]:
             ca, cb = st.columns([7, 1])
             with ca:
@@ -550,20 +690,26 @@ with st.sidebar:
 
     p = get_pipeline()
     try:
-        stats = p.stats()
+        stats = cached_stats()
         nd, nc = stats.get("total_documents", 0), stats.get("total_chunks", 0)
-        if nc > 0:
-            st.caption(f"● {nd} doc{'s' if nd != 1 else ''} · {nc:,} chunks")
-        else:
-            st.caption("○ No documents indexed")
+        kb_text = f"{nd} document{'s' if nd != 1 else ''} · {nc:,} chunks" if nc > 0 else "No documents indexed"
+        st.markdown(
+            f'<div class="sb-card">'
+            f'<div class="sb-card-label">Workspace</div>'
+            f'<div class="sb-card-value">{kb_text}</div>'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
     except Exception:
         pass
 
-    provider_labels = {"openrouter": "OpenRouter", "claude": "Claude", "ollama": "Local Ollama"}
+    provider_labels = {"openrouter": "OpenRouter", "claude": "Anthropic Claude", "ollama": "Local Ollama"}
     st.markdown(
-        f'<div style="padding:10px;border-radius:8px;background:#2A2A2A;border:1px solid #3D3D3D;font-size:12px;margin-bottom:10px;">'
-        f'🧠 <b>{provider_labels.get(p.config.llm_provider, p.config.llm_provider)}</b><br>'
-        f'<span style="color:#858585;">Model: <code style="font-size:11px;">{p.config.llm_model}</code></span></div>',
+        f'<div class="sb-card">'
+        f'<div class="sb-card-label">Active Model</div>'
+        f'<div class="sb-card-value">{provider_labels.get(p.config.llm_provider, p.config.llm_provider)}</div>'
+        f'<div class="sb-card-meta"><code class="sb-model-code">{p.config.llm_model}</code></div>'
+        f'</div>',
         unsafe_allow_html=True,
     )
 
@@ -748,8 +894,8 @@ elif st.session_state.view == "documents":
             _handle_uploads(lib_uploads)
             st.rerun()
 
-    stats = p.stats()
-    docs = p.list_documents()
+    stats = cached_stats()
+    docs = cached_list_documents()
     chunks_per_doc = stats.get("chunks_per_document", {})
 
     st.markdown("---")
@@ -768,7 +914,7 @@ elif st.session_state.view == "documents":
         with c_yes:
             if st.button("Yes, clear all", type="primary", use_container_width=True, key="clear_lib_yes"):
                 p.clear_knowledge_base()
-                cached_list_documents.clear()
+                _invalidate_kb_caches()
                 st.session_state.confirm_clear_kb = False
                 st.rerun()
         with c_no:
@@ -792,7 +938,7 @@ elif st.session_state.view == "documents":
             with col_del:
                 if st.button("Delete", key=f"del_doc_{d}", use_container_width=True):
                     p.remove_document(d)
-                    cached_list_documents.clear()
+                    _invalidate_kb_caches()
                     st.rerun()
     else:
         st.info("No documents indexed yet. Upload files above to get started.")
@@ -802,7 +948,6 @@ elif st.session_state.view == "documents":
 elif st.session_state.view == "settings":
     st.markdown('<h2 style="font-size:24px;font-weight:600;margin-bottom:8px;">Settings</h2>', unsafe_allow_html=True)
 
-    st.markdown("#### 🧠 LLM Provider & Model")
     providers = ["openrouter", "claude", "ollama"]
     provider_names = {
         "openrouter": "OpenRouter (Cloud — Llama, Gemini, GPT, etc.)",
@@ -816,63 +961,76 @@ elif st.session_state.view == "settings":
     }
 
     current_idx = providers.index(st.session_state.llm_provider) if st.session_state.llm_provider in providers else 0
-    selected_provider = st.selectbox(
-        "Provider",
-        options=providers,
-        index=current_idx,
-        format_func=lambda k: provider_names[k],
-    )
 
-    if selected_provider != st.session_state.llm_provider:
-        st.session_state.llm_provider = selected_provider
-        st.session_state.llm_model = default_models[selected_provider]
-        st.rerun()
-
-    model_input = st.text_input(
-        "Model Name",
-        value=st.session_state.llm_model,
-        help=f"Example for {selected_provider}: {default_models[selected_provider]}",
-    )
-    st.session_state.llm_model = model_input.strip() or default_models[selected_provider]
-
-    if selected_provider in ("openrouter", "claude"):
-        key_label = "OpenRouter API Key (sk-or-...)" if selected_provider == "openrouter" else "Anthropic API Key (sk-ant-...)"
+    with st.form("settings_form"):
+        st.markdown("#### 🧠 LLM Provider & Model")
+        selected_provider = st.selectbox(
+            "Provider",
+            options=providers,
+            index=current_idx,
+            format_func=lambda k: provider_names[k],
+        )
+        model_input = st.text_input(
+            "Model Name",
+            value=st.session_state.llm_model,
+            help=(
+                "Examples: meta-llama/llama-3.1-8b-instruct (OpenRouter), "
+                "claude-3-5-sonnet-latest (Claude), qwen2:0.5b (Ollama)."
+            ),
+        )
         api_key_input = st.text_input(
-            key_label,
+            "API Key (OpenRouter sk-or-... / Anthropic sk-ant-...; not needed for Ollama)",
             value=st.session_state.api_key,
             type="password",
             help="Stored only in your current browser session (or loaded from .env on the backend).",
         )
-        st.session_state.api_key = api_key_input.strip()
-    else:
-        st.success("Using Local Ollama at http://localhost:11434 — no API key required.")
 
-    st.markdown("---")
-    st.markdown("#### 🎛️ Retrieval & Generation Parameters")
+        st.markdown("---")
+        st.markdown("#### 🎛️ Retrieval & Generation Parameters")
+        top_k_val = st.slider(
+            "Top-K Chunks",
+            min_value=1,
+            max_value=15,
+            value=int(st.session_state.top_k),
+            help="How many of the most relevant document chunks to retrieve and pass to the AI.",
+        )
+        sim_val = st.slider(
+            "Similarity Threshold",
+            min_value=0.0,
+            max_value=0.8,
+            value=float(st.session_state.similarity_threshold),
+            step=0.05,
+            help="Minimum cosine similarity score (0.0–0.8) required for a chunk to be included. Higher = stricter matching.",
+        )
+        temp_val = st.slider(
+            "Temperature",
+            min_value=0.0,
+            max_value=1.0,
+            value=float(st.session_state.temperature),
+            step=0.05,
+            help="Controls randomness: 0.0–0.2 is best for factual Q&A; higher values make answers more creative.",
+        )
 
-    st.session_state.top_k = st.slider(
-        "Top-K Chunks",
-        min_value=1,
-        max_value=15,
-        value=int(st.session_state.top_k),
-        help="How many of the most relevant document chunks to retrieve and pass to the AI.",
-    )
-    st.session_state.similarity_threshold = st.slider(
-        "Similarity Threshold",
-        min_value=0.0,
-        max_value=0.8,
-        value=float(st.session_state.similarity_threshold),
-        step=0.05,
-        help="Minimum cosine similarity score (0.0–0.8) required for a chunk to be included. Higher = stricter matching.",
-    )
-    st.session_state.temperature = st.slider(
-        "Temperature",
-        min_value=0.0,
-        max_value=1.0,
-        value=float(st.session_state.temperature),
-        step=0.05,
-        help="Controls randomness: 0.0–0.2 is best for factual Q&A; higher values make answers more creative.",
-    )
+        submitted = st.form_submit_button("Apply Settings", type="primary")
+        if submitted:
+            prev_provider = st.session_state.llm_provider
+            cleaned_model = model_input.strip()
+            if selected_provider != prev_provider and (
+                not cleaned_model or cleaned_model == default_models.get(prev_provider)
+            ):
+                cleaned_model = default_models[selected_provider]
+
+            st.session_state.llm_provider = selected_provider
+            st.session_state.llm_model = cleaned_model or default_models[selected_provider]
+            st.session_state.api_key = api_key_input.strip()
+            st.session_state.top_k = top_k_val
+            st.session_state.similarity_threshold = sim_val
+            st.session_state.temperature = temp_val
+            st.session_state["_settings_saved"] = True
+            st.rerun()
+
+    if st.session_state.pop("_settings_saved", False):
+        st.success(f"Settings applied! Active provider: **{st.session_state.llm_provider}** (`{st.session_state.llm_model}`).")
 
     st.markdown("---")
     st.caption(

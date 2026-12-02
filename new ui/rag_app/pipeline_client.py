@@ -78,6 +78,12 @@ class RAGPipelineClient:
         self.base_url = base_url
         self.api_key = ""
         self.config = ClientConfig()
+        # Bypass system HTTP_PROXY for local FastAPI calls
+        self._proxies = (
+            {"http": None, "https": None}
+            if ("localhost" in base_url or "127.0.0.1" in base_url)
+            else None
+        )
         
     def set_api_key(self, api_key: str):
         self.api_key = api_key
@@ -90,7 +96,7 @@ class RAGPipelineClient:
         
     def check_health(self) -> bool:
         try:
-            response = requests.get(f"{self.base_url}/api/health", timeout=2)
+            response = requests.get(f"{self.base_url}/api/health", timeout=1.5, proxies=self._proxies)
             return response.status_code == 200
         except requests.exceptions.RequestException:
             return False
@@ -98,7 +104,9 @@ class RAGPipelineClient:
     def ingest_file(self, file_bytes: bytes, filename: str) -> IngestResult:
         files = {"file": (filename, file_bytes)}
         try:
-            response = requests.post(f"{self.base_url}/api/ingest", files=files, timeout=120)
+            response = requests.post(
+                f"{self.base_url}/api/ingest", files=files, timeout=120, proxies=self._proxies
+            )
             response.raise_for_status()
             data = response.json()
             return IngestResult(
@@ -126,7 +134,7 @@ class RAGPipelineClient:
         
     def list_documents(self) -> List[str]:
         try:
-            response = requests.get(f"{self.base_url}/api/documents")
+            response = requests.get(f"{self.base_url}/api/documents", timeout=3, proxies=self._proxies)
             response.raise_for_status()
             return response.json()
         except requests.exceptions.RequestException:
@@ -135,21 +143,23 @@ class RAGPipelineClient:
     def remove_document(self, filename: str) -> int:
         try:
             encoded = quote(filename, safe="")
-            response = requests.delete(f"{self.base_url}/api/documents/{encoded}", timeout=10)
+            response = requests.delete(
+                f"{self.base_url}/api/documents/{encoded}", timeout=10, proxies=self._proxies
+            )
             return 1 if response.status_code == 200 else 0
         except requests.exceptions.RequestException:
             return 0
         
     def clear_knowledge_base(self) -> bool:
         try:
-            response = requests.delete(f"{self.base_url}/api/documents", timeout=10)
+            response = requests.delete(f"{self.base_url}/api/documents", timeout=10, proxies=self._proxies)
             return response.status_code == 200
         except requests.exceptions.RequestException:
             return False
         
     def stats(self) -> Dict[str, Any]:
         try:
-            response = requests.get(f"{self.base_url}/api/stats")
+            response = requests.get(f"{self.base_url}/api/stats", timeout=3, proxies=self._proxies)
             response.raise_for_status()
             return response.json()
         except requests.exceptions.RequestException:
@@ -167,7 +177,9 @@ class RAGPipelineClient:
             "temperature": self.config.temperature,
         }
         try:
-            response = requests.post(f"{self.base_url}/api/ask", json=payload, timeout=130)
+            response = requests.post(
+                f"{self.base_url}/api/ask", json=payload, timeout=130, proxies=self._proxies
+            )
             if response.status_code >= 400:
                 try:
                     detail = response.json().get("detail", response.text)

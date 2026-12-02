@@ -135,6 +135,7 @@ class LLMClient:
                     },
                 },
                 timeout=120,
+                proxies={"http": None, "https": None},
             )
             response.raise_for_status()
             answer_text = response.json().get("message", {}).get("content", "").strip()

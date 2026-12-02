@@ -168,7 +168,7 @@ def test_concurrent_requests_config_isolation(tmp_path):
     for i in range(5):
         pipeline.ingest_file(f"Alpha document {i} content.".encode(), f"doc_{i}.txt")
 
-    def fake_post(url, headers=None, json=None, timeout=None):
+    def fake_post(url, **kwargs):
         class Resp:
             def raise_for_status(self):
                 return None

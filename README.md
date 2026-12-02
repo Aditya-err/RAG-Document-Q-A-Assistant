@@ -1,93 +1,161 @@
-# RAG Document Q&A Assistant 🤖📄
+# RAG Document Q&A Assistant
 
-Welcome to the **RAG Document Q&A Assistant**! This project is an intelligent, context-aware chatbot designed to let you "talk" to your documents. 
-
-Using **Retrieval-Augmented Generation (RAG)**, the assistant reads your PDFs, Text files, and Markdown files, understands their content, and provides accurate answers based *strictly* on the provided documents.
+A full-stack **Retrieval-Augmented Generation (RAG)** application built with **FastAPI**, **FAISS**, **SentenceTransformers**, and **Streamlit**. Upload your own documents, ask questions in natural language, and get grounded answers with source citations and an interactive **Developer Mode (RAG Trace)** inspector.
 
 ---
 
-## 🌟 Key Features
+## Features
 
-* **Multi-Format Document Support**: Upload PDFs, TXT, and MD files effortlessly.
-* **Intelligent RAG Pipeline**: Uses advanced chunking (Semantic/Recursive) and vector embeddings (`SentenceTransformers`) to find the most relevant information.
-* **Fast Vector Search**: Powered by `FAISS` (Facebook AI Similarity Search) for blazing-fast document retrieval.
-* **Flexible LLM Integration**: 
-  * ☁️ **Cloud APIs**: Support for OpenRouter (e.g., Llama 3, Claude, GPT-4)
-  * 🖥️ **Local Models**: Support for Ollama to run models completely offline and privately.
-* **Separation of Concerns**: A high-performance **FastAPI Backend** paired with a beautiful **Streamlit UI**.
-* **Performance Tracing**: Real-time latency metrics and tracing for every stage of the pipeline (Embedding, Retrieval, Context Building, LLM Generation).
-* **Source Tracking**: Answers include traces back to the exact chunks of text retrieved from your documents.
-
----
-
-## 🏗️ Architecture overview
-
-The application is split into two main components:
-1. **Backend (`backend.main.py`)**: A FastAPI server that handles document ingestion, vector database management, and RAG logic.
-2. **Frontend (`app.py`)**: A Streamlit application that provides a clean, modern, ChatGPT-like interface.
+* **Multi-Format Document Ingestion**: Supports `.pdf`, `.docx`, `.txt`, and `.md` files.
+* **Persistent Vector Store**: Uses `FAISS` (`IndexFlatIP`) with atomic disk persistence (`vector_store_data/`), surviving backend restarts without losing indexed documents.
+* **Smart Document Replacement**: Re-uploading a file with the same name replaces its old chunks cleanly without creating duplicates.
+* **Flexible LLM Providers**:
+  * **OpenRouter** (cloud models such as Llama 3.1, Gemini, GPT)
+  * **Anthropic Claude** (cloud models via `anthropic` SDK)
+  * **Ollama** (100% local, private inference)
+* **Per-Request Parameter Tuning**: Adjust `Top-K`, `Similarity Threshold`, and `Temperature` live from the UI.
+* **Developer Mode (RAG Trace)**: Inspect real millisecond timings (embedding, retrieval, context building, LLM generation), retrieved chunks with cosine similarity scores, and the exact context sent to the LLM.
+* **Document Library Management**: View chunk counts per document, delete individual files, or clear the library with confirmation.
 
 ---
 
-## 🚀 Getting Started
+## Technology Stack
+
+* **Backend API**: FastAPI, Uvicorn, Pydantic
+* **Frontend UI**: Streamlit
+* **Embeddings**: `sentence-transformers` (`all-MiniLM-L6-v2`, 384-dim unit-normalized vectors)
+* **Vector Database**: `faiss-cpu` (`IndexFlatIP` for cosine similarity)
+* **Document Parsers**: `pypdf` (PDF), `python-docx` (Word), built-in UTF-8 decoding (TXT/MD)
+* **Testing**: `pytest`, FastAPI `TestClient`, Streamlit `AppTest`
+
+---
+
+## Architecture
+
+```text
++----------------------------------+        HTTP / JSON        +-----------------------------------+
+|        Streamlit Frontend        | <-----------------------> |          FastAPI Backend          |
+|  new ui/rag_app/app.py           |                           |  new ui/rag_app/backend/main.py   |
+|  - Chat + Source Citations       |                           |  - /api/health, /api/ingest       |
+|  - Document Library              |                           |  - /api/documents, /api/stats     |
+|  - Settings & Developer Mode     |                           |  - /api/ask (thread-safe config)  |
++----------------------------------+                           +-----------------+-----------------+
+                                                                                 |
+                                                                                 v
+                                                               +-----------------------------------+
+                                                               |           RAGPipeline             |
+                                                               |  new ui/rag_app/rag_pipeline.py   |
+                                                               +-----------------+-----------------+
+                                                                                 |
+        +------------------------------------------------------------------------+
+        v
+[1. document_loader.py] -> [2. text_processor.py] -> [3. chunker.py] -> [4. embeddings.py] -> [5. vector_store.py (FAISS)]
+        |
+        v (on /api/ask)
+[6. retriever.py] -> [7. context_builder.py] -> [8. llm.py (OpenRouter / Claude / Ollama)] -> Answer + Sources + Trace
+```
+
+---
+
+## RAG Workflow
+
+1. **Ingest**: Uploaded files are parsed into text + page metadata, normalized (`clean_text`), split into overlapping paragraph/sentence-aware chunks, embedded into unit vectors, and stored in FAISS + persisted to disk.
+2. **Retrieve**: Incoming questions are embedded with the same model and matched against FAISS using cosine similarity, filtering by `top_k` and `similarity_threshold`.
+3. **Augment & Generate**: Retrieved chunks are formatted with `[Source i: filename | similarity=...]` headers (bounded by `max_context_chars`) and sent with chat history to the selected LLM.
+4. **Trace**: Every response returns genuine stage timings, chunk scores, and context metadata for **Developer Mode**.
+
+---
+
+## Installation (Windows)
 
 ### Prerequisites
+* **Python 3.10+** (tested on Python 3.13)
+* *(Optional)* **Ollama** installed locally if you want offline models
+* *(Optional)* **OpenRouter** or **Anthropic** API key for cloud models
 
-* **Python 3.9+**
-* (Optional) **Ollama** installed if you want to run models locally.
-* (Optional) **OpenRouter API Key** if you want to use cloud models.
+### Setup Steps
 
-### 1. Installation
-
-Clone the repository and install the dependencies:
-
-```bash
+```powershell
 git clone https://github.com/Aditya-err/RAG-Document-Q-A-Assistant.git
-cd "RAG-Document-Q-A-Assistant/new ui/rag_app"
+cd "RAG-Document-Q-A-Assistant\new ui\rag_app"
 
-# Install all required Python packages
+# Create and activate a virtual environment (recommended)
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+
+# Install dependencies
 pip install -r requirements.txt
 ```
 
-*(Optional)* Create a `.env` file in the `rag_app` directory to store your keys:
+### Environment Configuration
+
+Copy `.env.example` to `.env` inside `new ui/rag_app/` and add your key(s) if using cloud providers:
+
+```powershell
+copy .env.example .env
+```
+
 ```env
-OPENROUTER_API_KEY=your_api_key_here
+# OpenRouter (default cloud provider)
+OPENROUTER_API_KEY=your_openrouter_api_key_here
+
+# Optional: Anthropic Claude (when llm_provider="claude")
+ANTHROPIC_API_KEY=your_anthropic_api_key_here
 ```
 
-### 2. Start the Backend Server
-
-The backend handles all the heavy lifting (Embeddings, FAISS, LLM orchestration). You must start it first.
-
-Open a terminal in the `new ui/rag_app` directory:
-```bash
-python -m uvicorn backend.main:app --port 8000
-```
-*Wait for the server to output "Pipeline ready" before starting the frontend.*
-
-### 3. Start the Frontend UI
-
-Open a second terminal in the same `new ui/rag_app` directory:
-```bash
-streamlit run app.py
-```
-This will automatically open your web browser to `http://localhost:8501`.
+*(Never commit `.env` to Git; it is already listed in `.gitignore`.)*
 
 ---
 
-## ⚙️ Configuration (UI)
+## Running the Application
 
-Once the application is running, you can configure it directly from the UI:
+Open **two terminals** in `new ui/rag_app`:
 
-1. Click on **Settings** in the left sidebar.
-2. Check the box to use **OpenRouter API** and enter your API Key.
-3. Choose your preferred model (e.g., `meta-llama/llama-3.1-8b-instruct`).
-4. If left unchecked, the system will fall back to using your local **Ollama** setup.
+1. **Start the FastAPI Backend** (wait for `Pipeline ready.`):
+   ```powershell
+   python -m uvicorn backend.main:app --port 8000
+   ```
+2. **Start the Streamlit UI**:
+   ```powershell
+   streamlit run app.py
+   ```
 
-## 🧠 How it Works (The RAG Pipeline)
+Open `http://localhost:8501` in your browser.
 
-When you ask a question, the backend performs the following steps:
-1. **Query Embedding**: Converts your text question into a vector using a SentenceTransformer model.
-2. **Retrieval**: Searches the FAISS vector database for the most mathematically similar text chunks from your uploaded documents.
-3. **Context Construction**: Combines those relevant chunks into a single prompt for the LLM.
-4. **LLM Generation**: Sends the context and your question to the LLM to generate a natural, grounded answer.
+---
 
-You can view the exact latency of each of these steps beneath every generated answer in the chat UI!
+## Supported Document Formats
+
+| Format | Extension | Notes |
+| :--- | :--- | :--- |
+| PDF | `.pdf` | Page-by-page extraction preserving page numbers for citations |
+| Word | `.docx` | Extracts paragraphs and table rows via `python-docx` |
+| Plain Text | `.txt` | UTF-8 text extraction |
+| Markdown | `.md`, `.markdown` | Preserves headings for cleaner chunk boundaries |
+
+---
+
+## LLM Provider Configuration
+
+Configure your provider anytime from the **Settings** page in the UI:
+* **OpenRouter**: Enter your `sk-or-...` key and model (e.g., `meta-llama/llama-3.1-8b-instruct`).
+* **Claude**: Enter your `sk-ant-...` key and model (e.g., `claude-3-5-sonnet-latest`).
+* **Ollama**: Ensure Ollama is running locally (`http://localhost:11434`) and enter your pulled model name (e.g., `qwen2:0.5b`, `llama3.2`).
+
+---
+
+## UI Overview (Screenshots / Views)
+
+* **Chat View**: Ask questions, view expandable source citations with similarity badges, copy or read answers aloud, and toggle **Developer Mode** in the sidebar to inspect the full RAG Trace.
+* **Library View**: Upload documents, inspect chunk counts per file, delete individual documents, or clear the knowledge base.
+* **Settings View**: Switch between OpenRouter, Claude, and Ollama, and tune `Top-K`, `Similarity Threshold`, and `Temperature`.
+
+---
+
+## Running Tests
+
+Run the offline automated test suite (uses deterministic fake embeddings and mocked LLM HTTP calls—no API keys or downloads required):
+
+```powershell
+python -m pytest "new ui/rag_app/tests" -v
+```
