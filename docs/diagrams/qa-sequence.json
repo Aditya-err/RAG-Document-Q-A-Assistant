@@ -1,0 +1,86 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Question-Answering & RAG Trace Sequence",
+    "quality_profile": "showcase",
+    "viewBox": [1080, 560],
+    "column_fit": "spread",
+    "views": [
+      {
+        "id": "retrieval-phase",
+        "label": "Query & Retrieval",
+        "focus": ["user", "ui", "api", "retriever", "faiss"],
+        "note": "User query passes through FastAPI to Retriever, which enriches short follow-ups and searches FAISS."
+      },
+      {
+        "id": "generation-phase",
+        "label": "Context & LLM",
+        "focus": ["api", "context", "llm", "ui", "user"],
+        "note": "ContextBuilder formats bounded source blocks and LLMClient generates a grounded answer with FullTrace."
+      }
+    ]
+  },
+  "participants": [
+    { "id": "user", "type": "external", "label": "User", "sublabel": "Browser" },
+    { "id": "ui", "type": "frontend", "label": "Streamlit", "sublabel": "app.py" },
+    { "id": "api", "type": "backend", "label": "FastAPI", "sublabel": "RAGPipeline" },
+    { "id": "retriever", "type": "backend", "label": "Retriever", "sublabel": "MiniLM-L6-v2" },
+    { "id": "faiss", "type": "database", "label": "FAISS", "sublabel": "VectorStore" },
+    { "id": "context", "type": "backend", "label": "ContextBuilder", "sublabel": "max 24k chars" },
+    { "id": "llm", "type": "cloud", "label": "LLMClient", "sublabel": "OR/Claude/Ollama" }
+  ],
+  "segments": [
+    { "from": 150, "to": 310, "label": "Retrieval" },
+    { "from": 318, "to": 476, "label": "Augment & Generate" }
+  ],
+  "messages": [
+    { "id": "ask-ui", "from": "user", "to": "ui", "y": 162, "label": "submit question", "variant": "default" },
+    { "id": "post-ask", "from": "ui", "to": "api", "y": 190, "label": "POST /api/ask", "variant": "emphasis" },
+    { "id": "enrich-embed", "from": "api", "to": "retriever", "y": 218, "label": "enrich + embed query", "variant": "emphasis" },
+    { "id": "search-faiss", "from": "retriever", "to": "faiss", "y": 246, "label": "search(top_k, min_score)", "variant": "emphasis" },
+    { "id": "faiss-hits", "from": "faiss", "to": "retriever", "y": 274, "label": "scored chunks", "variant": "return" },
+    { "id": "ret-res", "from": "retriever", "to": "api", "y": 300, "label": "results + emb/ret ms", "variant": "return" },
+    { "id": "build-ctx", "from": "api", "to": "context", "y": 332, "label": "build_context()", "variant": "default" },
+    { "id": "ctx-out", "from": "context", "to": "api", "y": 360, "label": "source-tagged prompt", "variant": "return" },
+    { "id": "gen-llm", "from": "api", "to": "llm", "y": 388, "label": "generate_answer()", "variant": "emphasis" },
+    { "id": "llm-ans", "from": "llm", "to": "api", "y": 416, "label": "grounded answer", "variant": "return" },
+    { "id": "api-resp", "from": "api", "to": "ui", "y": 442, "label": "200 Answer + Sources + Trace", "variant": "return" },
+    { "id": "ui-render", "from": "ui", "to": "user", "y": 468, "label": "render chat + Dev Mode", "variant": "return" }
+  ],
+  "activations": [
+    { "participant": "ui", "from": 162, "to": 472, "type": "frontend" },
+    { "participant": "api", "from": 190, "to": 446, "type": "backend" },
+    { "participant": "retriever", "from": 218, "to": 304, "type": "backend" },
+    { "participant": "faiss", "from": 246, "to": 278, "type": "database" },
+    { "participant": "context", "from": 332, "to": 364, "type": "backend" },
+    { "participant": "llm", "from": 388, "to": 420, "type": "cloud" }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Per-Request Isolation",
+      "items": [
+        "Each /api/ask clones RAGConfig via dataclasses.replace()",
+        "VectorStore reads are protected by threading.RLock",
+        "LLM HTTP calls run outside the lock"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Follow-Up Retrieval",
+      "items": [
+        "Short or referential follow-ups include the previous user turn",
+        "trace.query preserves the user's original question"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Developer Mode Trace",
+      "items": [
+        "Measures query embedding, retrieval, context, and LLM times separately",
+        "API keys are never included in GenerationTrace or responses"
+      ]
+    }
+  ]
+}

@@ -31,3 +31,6 @@ faiss_index/
 .vscode/
 .idea/
 .DS_Store
+
+# Personal notes
+INTERVIEW_PREP.md

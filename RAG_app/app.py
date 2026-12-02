@@ -301,33 +301,67 @@ def _render_sources(sources: list) -> None:
             )
 
 
-def _inject_clipboard_copy(text: str) -> None:
-    """Trigger browser clipboard copy via a hidden 0px script when Copy is clicked."""
+def _render_copy_button(text: str, theme: dict) -> None:
+    """Render an inline Copy button with a genuine browser user gesture."""
     safe_js_text = json.dumps(text)
+    txt2 = theme["txt2"]
+    txt = theme["txt"]
+    surf = theme["surf"]
+    green = theme["green"]
     components.html(
         f"""
+        <!DOCTYPE html>
+        <html>
+        <body style="margin:0;padding:0;overflow:hidden;background:transparent;display:flex;align-items:center;height:30px;">
+        <button id="cp-btn" type="button" title="Copy response" style="
+            background:transparent;border:none;border-radius:6px;height:28px;padding:0 8px;
+            color:{txt2};cursor:pointer;font-family:Inter,sans-serif;font-size:13px;
+            display:inline-flex;align-items:center;gap:4px;transition:background .15s,color .15s;">
+            📋 <span>Copy</span>
+        </button>
         <script>
-        (function() {{
-            const text = {safe_js_text};
-            if (navigator.clipboard && window.isSecureContext) {{
-                navigator.clipboard.writeText(text).catch(() => fallbackCopy(text));
-            }} else {{
-                fallbackCopy(text);
+        const btn = document.getElementById('cp-btn');
+        const text = {safe_js_text};
+        btn.addEventListener('mouseenter', () => {{ btn.style.background = '{surf}'; btn.style.color = '{txt}'; }});
+        btn.addEventListener('mouseleave', () => {{ btn.style.background = 'transparent'; if (!btn.dataset.state) btn.style.color = '{txt2}'; }});
+        function fallbackCopy(t) {{
+            const ta = document.createElement('textarea');
+            ta.value = t;
+            ta.setAttribute('readonly', '');
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            let ok = false;
+            try {{ ok = document.execCommand('copy'); }} catch (e) {{ ok = false; }}
+            document.body.removeChild(ta);
+            return ok;
+        }}
+        function showResult(ok) {{
+            btn.dataset.state = ok ? 'ok' : 'err';
+            btn.style.color = ok ? '{green}' : '#EF4444';
+            btn.innerHTML = ok ? '✓ <span>Copied</span>' : '✗ <span>Failed</span>';
+            setTimeout(() => {{
+                delete btn.dataset.state;
+                btn.style.color = '{txt2}';
+                btn.innerHTML = '📋 <span>Copy</span>';
+            }}, 1800);
+        }}
+        btn.addEventListener('click', async () => {{
+            if (navigator.clipboard && navigator.clipboard.writeText) {{
+                try {{
+                    await navigator.clipboard.writeText(text);
+                    showResult(true);
+                    return;
+                }} catch (e) {{}}
             }}
-            function fallbackCopy(t) {{
-                const ta = document.createElement('textarea');
-                ta.value = t;
-                ta.style.position = 'fixed';
-                ta.style.left = '-9999px';
-                document.body.appendChild(ta);
-                ta.select();
-                try {{ document.execCommand('copy'); }} catch (e) {{}}
-                document.body.removeChild(ta);
-            }}
-        }})();
+            showResult(fallbackCopy(text));
+        }});
         </script>
+        </body>
+        </html>
         """,
-        height=0,
+        height=30,
     )
 
 
@@ -351,14 +385,15 @@ def _regenerate_from_index(assistant_idx: int) -> None:
 
 @st.fragment
 def _render_message_actions(msg_idx: int) -> None:
-    """Aligned Like / Dislike / Copy / Regenerate actions inside an isolated fragment."""
+    """Aligned Like / Dislike / Regenerate / Copy actions for an assistant message."""
     if msg_idx < 0 or msg_idx >= len(st.session_state.messages):
         return
     msg = st.session_state.messages[msg_idx]
     mid = msg.get("id", str(msg_idx))
     fb = msg.get("feedback")
+    theme = _THEMES[st.session_state.theme]
 
-    a1, a2, a3, a4, _ = st.columns([0.08, 0.08, 0.08, 0.08, 0.68])
+    a1, a2, a3, a4, _ = st.columns([0.07, 0.07, 0.07, 0.16, 0.63], vertical_alignment="center")
     with a1:
         if st.button(
             "👍" if fb == "like" else "👍🏻",
@@ -382,12 +417,10 @@ def _render_message_actions(msg_idx: int) -> None:
             st.toast("Feedback recorded" if msg["feedback"] == "dislike" else "Feedback cleared")
             st.rerun(scope="fragment")
     with a3:
-        if st.button("📋", key=f"cp_{mid}", type="tertiary", help="Copy answer"):
-            _inject_clipboard_copy(msg.get("content", ""))
-            st.toast("Copied to clipboard!")
-    with a4:
         if st.button("🔄", key=f"rg_{mid}", type="tertiary", help="Regenerate answer"):
             _regenerate_from_index(msg_idx)
+    with a4:
+        _render_copy_button(msg.get("content", ""), theme)
 
 
 def _handle_uploads(uploads) -> None:
@@ -406,10 +439,11 @@ def _handle_uploads(uploads) -> None:
                 errs.append(f"{f.name} ({res.error})" if res.error else f.name)
     if uploaded_ok > 0:
         _invalidate_kb_caches()
+        st.toast(f"Added {uploaded_ok} document(s) to Document Library!", icon="📄")
     if errs:
         st.error("Failed: " + ", ".join(errs))
     else:
-        st.success(f"Indexed {uploaded_ok} document(s)!")
+        st.success(f"Indexed {uploaded_ok} document(s) into Document Library!")
 
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -435,8 +469,32 @@ st.markdown(f"""
     --shadow: {_T["shadow"]};
 }}
 
-#MainMenu, footer, [data-testid="stDecoration"], [data-testid="stToolbar"] {{ display:none !important; }}
-[data-testid="stHeader"] {{ background:transparent !important; }}
+#MainMenu, footer, [data-testid="stDecoration"], [data-testid="stAppDeployButton"], [data-testid="stToolbarActions"] {{ display:none !important; }}
+[data-testid="stHeader"] {{
+    background:transparent !important;
+    z-index:999 !important;
+}}
+[data-testid="stExpandSidebarButton"],
+[data-testid="stSidebarCollapseButton"],
+[data-testid="collapsedControl"] {{
+    visibility:visible !important;
+    opacity:1 !important;
+    color:var(--txt) !important;
+}}
+[data-testid="stExpandSidebarButton"] button,
+[data-testid="stSidebarCollapseButton"] button,
+[data-testid="collapsedControl"] button {{
+    color:var(--txt) !important;
+    background:var(--card) !important;
+    border:1px solid var(--bdr) !important;
+    border-radius:8px !important;
+}}
+[data-testid="stExpandSidebarButton"] svg,
+[data-testid="stSidebarCollapseButton"] svg,
+[data-testid="collapsedControl"] svg {{
+    fill:var(--txt) !important;
+    color:var(--txt) !important;
+}}
 
 [data-testid="stSidebar"] {{
     background:var(--sb) !important;
@@ -447,7 +505,7 @@ st.markdown(f"""
     overflow-x:hidden !important;
 }}
 
-html, body, .stApp, [data-testid="stBottom"], [data-testid="stBottom"] > div {{
+html, body, .stApp, [data-testid="stAppViewContainer"], [data-testid="stMain"], [data-testid="stBottom"], [data-testid="stBottom"] > div {{
     background:var(--bg) !important;
     color:var(--txt) !important;
     font-family:'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif !important;
@@ -456,8 +514,12 @@ html, body, .stApp, [data-testid="stBottom"], [data-testid="stBottom"] > div {{
 p, span, label, h1, h2, h3, h4, li {{
     color:var(--txt);
 }}
-[data-testid="stCaptionContainer"] p {{
+[data-testid="stCaptionContainer"] p,
+[data-testid="stMetricLabel"] p {{
     color:var(--txt2) !important;
+}}
+[data-testid="stMetricValue"] {{
+    color:var(--txt) !important;
 }}
 
 .main .block-container {{
@@ -480,13 +542,27 @@ hr {{
 [data-testid="stChatMessageAvatarUser"] {{ background:var(--surf) !important; border:1px solid var(--bdr) !important; color:var(--txt) !important; }}
 [data-testid="stChatMessageAvatarAssistant"] {{ background:var(--green) !important; color:#FFFFFF !important; }}
 
-[data-testid="stChatInput"] {{
+[data-testid="stChatInput"],
+[data-testid="stChatInput"] > div {{
     background:var(--card) !important;
-    border:1px solid var(--bdr) !important;
+    border-color:var(--bdr) !important;
+    color:var(--txt) !important;
     border-radius:14px !important;
 }}
 [data-testid="stChatInput"] textarea {{
     color:var(--txt) !important;
+    background:transparent !important;
+}}
+[data-testid="stChatInput"] textarea::placeholder {{
+    color:var(--txt3) !important;
+}}
+[data-testid="stChatInput"] button {{
+    color:var(--txt2) !important;
+    background:transparent !important;
+}}
+[data-testid="stChatInput"] button:hover {{
+    color:var(--txt) !important;
+    background:var(--surf) !important;
 }}
 
 [data-testid="stChatMessage"] .stButton > button {{
@@ -504,6 +580,45 @@ hr {{
 [data-testid="stChatMessage"] .stButton > button:hover {{
     background:var(--surf) !important;
     color:var(--txt) !important;
+}}
+
+/* ── Main-area buttons, forms, alerts, code ── */
+.main .stButton > button[kind="secondary"],
+.main [data-testid="stBaseButton-secondary"] {{
+    background:var(--card) !important;
+    border:1px solid var(--bdr) !important;
+    color:var(--txt) !important;
+    border-radius:8px !important;
+}}
+.main .stButton > button[kind="secondary"]:hover,
+.main [data-testid="stBaseButton-secondary"]:hover {{
+    background:var(--surf) !important;
+    border-color:var(--green) !important;
+}}
+.main .stButton > button[kind="primary"],
+.main [data-testid="stFormSubmitButton"] > button {{
+    background:var(--green) !important;
+    border:1px solid var(--green) !important;
+    color:#FFFFFF !important;
+    border-radius:8px !important;
+}}
+[data-testid="stForm"] {{
+    background:var(--card) !important;
+    border:1px solid var(--bdr) !important;
+    border-radius:12px !important;
+    padding:18px !important;
+    box-shadow:var(--shadow) !important;
+}}
+[data-testid="stAlert"] {{
+    background:var(--card) !important;
+    border:1px solid var(--bdr) !important;
+    color:var(--txt) !important;
+    border-radius:10px !important;
+}}
+[data-testid="stCode"], pre, code {{
+    background:var(--surf) !important;
+    color:var(--txt) !important;
+    border-color:var(--bdr) !important;
 }}
 
 /* ── Sidebar navigation & buttons ── */
@@ -541,22 +656,58 @@ hr {{
     border-left-color:var(--green) !important;
 }}
 
-/* ── Inputs, cards, expanders ── */
-.stTextInput input, .stSelectbox > div > div {{
+/* ── Inputs, selectboxes, file uploaders, popovers, cards, expanders ── */
+.stTextInput input,
+.stTextArea textarea,
+[data-baseweb="input"],
+[data-baseweb="base-input"],
+[data-baseweb="select"] > div {{
+    background:var(--card) !important;
+    border-color:var(--bdr) !important;
+    color:var(--txt) !important;
+    border-radius:10px !important;
+}}
+[data-baseweb="input"] input,
+[data-baseweb="select"] span,
+[data-baseweb="select"] svg {{
+    color:var(--txt) !important;
+    fill:var(--txt2) !important;
+}}
+[data-baseweb="popover"],
+[data-baseweb="menu"],
+[role="listbox"],
+[data-testid="stPopoverBody"] {{
     background:var(--card) !important;
     border:1px solid var(--bdr) !important;
     color:var(--txt) !important;
-    border-radius:10px !important;
+}}
+[role="option"] {{
+    background:var(--card) !important;
+    color:var(--txt) !important;
+}}
+[role="option"]:hover,
+[role="option"][aria-selected="true"] {{
+    background:var(--surf) !important;
+    color:var(--txt) !important;
 }}
 .stTextInput input:focus {{
     border-color:var(--cyan) !important;
     box-shadow:0 0 0 1px rgba(56,189,248,0.25) !important;
 }}
-[data-testid="stFileUploader"] {{
+[data-testid="stFileUploader"],
+[data-testid="stFileUploaderDropzone"] {{
     background:var(--card) !important;
     border:1px dashed var(--bdr) !important;
     border-radius:10px !important;
+    color:var(--txt) !important;
+}}
+[data-testid="stFileUploaderDropzone"] {{
     padding:12px !important;
+}}
+[data-testid="stFileUploaderDropzoneInstructions"] span,
+[data-testid="stFileUploaderDropzoneInstructions"] small,
+[data-testid="stFileUploaderFile"] {{
+    color:var(--txt2) !important;
 }}
 [data-testid="stExpander"] {{
     background:var(--card) !important;
@@ -565,7 +716,8 @@ hr {{
     margin-top:6px !important;
     box-shadow:var(--shadow) !important;
 }}
-[data-testid="stExpander"] summary {{ color:var(--txt2) !important; font-size:13px !important; }}
+[data-testid="stExpander"] summary,
+[data-testid="stExpander"] summary svg {{ color:var(--txt2) !important; fill:var(--txt2) !important; font-size:13px !important; }}
 
 .sug-wrap > div > button {{
     background:var(--card) !important;
@@ -789,19 +941,24 @@ with st.sidebar:
     st.markdown("---")
 
     p = get_pipeline()
-    try:
-        stats = cached_stats()
-        nd, nc = stats.get("total_documents", 0), stats.get("total_chunks", 0)
-        kb_text = f"{nd} document{'s' if nd != 1 else ''} · {nc:,} chunks" if nc > 0 else "No documents indexed"
-        st.markdown(
-            f'<div class="sb-card">'
-            f'<div class="sb-card-label">Workspace</div>'
-            f'<div class="sb-card-value">{kb_text}</div>'
-            f'</div>',
-            unsafe_allow_html=True,
-        )
-    except Exception:
-        pass
+    workspace_slot = st.empty()
+
+    def _render_workspace_card() -> None:
+        try:
+            stats = cached_stats()
+            nd, nc = stats.get("total_documents", 0), stats.get("total_chunks", 0)
+            kb_text = f"{nd} document{'s' if nd != 1 else ''} · {nc:,} chunks" if nc > 0 else "No documents indexed"
+            workspace_slot.markdown(
+                f'<div class="sb-card">'
+                f'<div class="sb-card-label">Workspace</div>'
+                f'<div class="sb-card-value">{kb_text}</div>'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
+        except Exception:
+            pass
+
+    _render_workspace_card()
 
     provider_labels = {"openrouter": "OpenRouter", "claude": "Anthropic Claude", "ollama": "Local Ollama"}
     st.markdown(
@@ -837,28 +994,6 @@ with st.sidebar:
 # VIEWS
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 if st.session_state.view == "chat":
-
-    # Top quick-actions bar (always responsive across desktop & mobile)
-    bar_upload, bar_clear, _ = st.columns([0.22, 0.20, 0.58])
-    with bar_upload:
-        with st.popover("📎 Upload", use_container_width=True):
-            st.markdown("**Upload Documents (PDF, DOCX, TXT, MD)**")
-            uploads = st.file_uploader(
-                "files",
-                accept_multiple_files=True,
-                type=["pdf", "docx", "txt", "md"],
-                label_visibility="collapsed",
-                key="chat_uploader",
-            )
-            if uploads and st.button("Index Selected", type="primary", use_container_width=True, key="chat_index_btn"):
-                _handle_uploads(uploads)
-    with bar_clear:
-        if st.button("🗑️ Clear chat", use_container_width=True, key="clr", disabled=not st.session_state.messages):
-            if st.session_state.active_conv_id:
-                st.session_state.messages = []
-                st.session_state.chat_history = []
-                _save()
-            st.rerun()
 
     # ── HOME (empty state) ────────────────────────────────────────────────────
     if not st.session_state.messages and not st.session_state._pending_msg:
@@ -992,10 +1127,23 @@ if st.session_state.view == "chat":
         st.session_state._pending_msg = None
         _process_user_query(pending_prompt)
 
-    # Native responsive chat composer — processes directly without extra rerun
-    user_input = st.chat_input("Ask anything about your documents…")
-    if user_input and user_input.strip():
-        _process_user_query(user_input)
+    # Native responsive chat composer with built-in '+' file attachment support
+    user_input = st.chat_input(
+        "Ask anything about your documents…",
+        accept_file="multiple",
+        file_type=["pdf", "docx", "txt", "md"],
+    )
+    if user_input:
+        attached_files = getattr(user_input, "files", None) or []
+        prompt_text = getattr(user_input, "text", user_input) or ""
+        has_text = isinstance(prompt_text, str) and bool(prompt_text.strip())
+        if attached_files:
+            _handle_uploads(attached_files)
+            _render_workspace_card()
+            if not has_text:
+                st.rerun()
+        if has_text:
+            _process_user_query(prompt_text)
 
 
 # ── LIBRARY ───────────────────────────────────────────────────────────────────

@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "diagram_type": "dataflow",
+  "meta": {
+    "title": "Document Ingestion & Re-Indexing Data Flow",
+    "quality_profile": "showcase",
+    "viewBox": [1080, 520],
+    "views": [
+      {
+        "id": "ingest-path",
+        "label": "Ingestion Path",
+        "focus": ["upload", "loader", "cleaner", "chunker", "embedder", "faiss"],
+        "note": "Uploaded files are parsed, cleaned, chunked in characters, embedded, and indexed into FAISS."
+      },
+      {
+        "id": "persistence-reindex",
+        "label": "Persistence & Re-index",
+        "focus": ["upload", "sources", "faiss", "disk"],
+        "note": "Original source bytes are saved so POST /api/reindex can rebuild the index safely with new chunk settings."
+      }
+    ]
+  },
+  "stages": [
+    { "label": "Upload" },
+    { "label": "Parse & Clean" },
+    { "label": "Chunk" },
+    { "label": "Embed" },
+    { "label": "Persist" }
+  ],
+  "nodes": [
+    { "id": "upload", "type": "frontend", "label": "File Upload", "sublabel": "PDF / DOCX / TXT / MD", "stage": 0, "row": 1, "tag": "POST /ingest" },
+    { "id": "loader", "type": "backend", "label": "Document Loader", "sublabel": "document_loader.py", "stage": 1, "row": 0 },
+    { "id": "cleaner", "type": "backend", "label": "Text Processor", "sublabel": "text_processor.py", "stage": 1, "row": 2 },
+    { "id": "chunker", "type": "backend", "label": "Chunker", "sublabel": "chunker.py", "stage": 2, "row": 1, "tag": "chars + overlap" },
+    { "id": "embedder", "type": "backend", "label": "EmbeddingModel", "sublabel": "384-dim L2 norm", "stage": 3, "row": 1 },
+    { "id": "faiss", "type": "database", "label": "FAISS IndexFlatIP", "sublabel": "vector_store.py", "stage": 4, "row": 0 },
+    { "id": "disk", "type": "database", "label": "Disk Index", "sublabel": "index.faiss + chunks.pkl", "stage": 4, "row": 1, "tag": "atomic" },
+    { "id": "sources", "type": "database", "label": "Source Vault", "sublabel": "sources/ manifest", "stage": 4, "row": 2, "tag": "re-indexable" }
+  ],
+  "flows": [
+    { "id": "up-ld", "from": "upload", "to": "loader", "label": "raw bytes", "variant": "emphasis" },
+    { "id": "ld-cl", "from": "loader", "to": "cleaner", "label": "page text", "variant": "default", "labelDy": 36 },
+    { "id": "cl-ch", "from": "cleaner", "to": "chunker", "label": "cleaned text", "variant": "emphasis" },
+    { "id": "ch-em", "from": "chunker", "to": "embedder", "label": "chunks + meta", "variant": "emphasis" },
+    { "id": "em-fa", "from": "embedder", "to": "faiss", "label": "unit vectors", "variant": "emphasis" },
+    { "id": "up-sr", "from": "upload", "to": "sources", "label": "source copy", "variant": "dashed", "route": "bottom-channel", "fromSide": "bottom", "toSide": "bottom" },
+    { "id": "fa-dk", "from": "faiss", "to": "disk", "label": "os.replace", "variant": "security", "labelDy": 36 }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Safe Replacement",
+      "items": [
+        "New chunks are embedded before old chunks with the same filename are removed",
+        "Failed or empty uploads never delete existing indexed documents"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Explicit Re-Indexing",
+      "items": [
+        "Source files stored in sources/ enable POST /api/reindex",
+        "Re-indexing builds a fresh VectorStore first and swaps atomically on success"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Crash-Safe Persistence",
+      "items": [
+        "index.faiss and chunks.pkl are written via temp files + os.replace",
+        "Corrupted or dimension-mismatched indexes raise VectorStoreLoadError"
+      ]
+    }
+  ]
+}

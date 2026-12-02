@@ -1,0 +1,86 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Document Intelligence — System Architecture",
+    "quality_profile": "showcase",
+    "views": [
+      {
+        "id": "ui-to-api",
+        "label": "Frontend & API",
+        "focus": ["user", "streamlit", "client", "fastapi", "pipeline"],
+        "note": "User requests flow from Streamlit through RAGPipelineClient (proxy-bypassed) to FastAPI and RAGPipeline."
+      },
+      {
+        "id": "retrieval-layer",
+        "label": "Embeddings & Vector Store",
+        "focus": ["pipeline", "embedder", "faiss", "disk"],
+        "note": "SentenceTransformers encodes queries/chunks into 384-dim unit vectors stored in FAISS with atomic disk persistence."
+      },
+      {
+        "id": "llm-providers",
+        "label": "Multi-Provider LLM Routing",
+        "focus": ["pipeline", "openrouter", "claude", "ollama"],
+        "note": "LLMClient routes grounded prompts to OpenRouter, Anthropic Claude, or local Ollama using isolated per-request config."
+      }
+    ]
+  },
+  "components": [
+    { "id": "user", "type": "external", "label": "User", "sublabel": "Browser :8501", "pos": [40, 260], "size": [120, 60] },
+    { "id": "streamlit", "type": "frontend", "label": "Streamlit UI", "sublabel": "app.py", "pos": [230, 260], "size": [140, 60], "tag": "Dark / Light" },
+    { "id": "client", "type": "frontend", "label": "Pipeline Client", "sublabel": "pipeline_client.py", "pos": [440, 260], "size": [145, 60] },
+    { "id": "fastapi", "type": "backend", "label": "FastAPI Server", "sublabel": "backend/main.py :8000", "pos": [655, 260], "size": [155, 60] },
+    { "id": "pipeline", "type": "backend", "label": "RAGPipeline", "sublabel": "rag_pipeline.py", "pos": [880, 260], "size": [145, 60], "tag": "RLock" },
+    { "id": "embedder", "type": "backend", "label": "EmbeddingModel", "sublabel": "all-MiniLM-L6-v2", "pos": [655, 110], "size": [155, 60] },
+    { "id": "faiss", "type": "database", "label": "VectorStore", "sublabel": "FAISS IndexFlatIP", "pos": [880, 110], "size": [145, 60] },
+    { "id": "disk", "type": "database", "label": "Disk Storage", "sublabel": "vector_store_data/", "pos": [1095, 110], "size": [150, 60], "tag": "os.replace" },
+    { "id": "openrouter", "type": "cloud", "label": "OpenRouter", "sublabel": "Cloud API", "pos": [1095, 210], "size": [150, 56] },
+    { "id": "claude", "type": "cloud", "label": "Anthropic Claude", "sublabel": "Messages API", "pos": [1095, 290], "size": [150, 56] },
+    { "id": "ollama", "type": "external", "label": "Local Ollama", "sublabel": "localhost:11434", "pos": [1095, 370], "size": [150, 56] }
+  ],
+  "boundaries": [
+    { "kind": "region", "label": "Streamlit Frontend Process", "wraps": ["streamlit", "client"] },
+    { "kind": "region", "label": "FastAPI Backend Process", "wraps": ["fastapi", "pipeline", "embedder", "faiss", "disk"] }
+  ],
+  "connections": [
+    { "id": "u-st", "from": "user", "to": "streamlit", "label": "UI", "variant": "emphasis" },
+    { "id": "st-cl", "from": "streamlit", "to": "client", "label": "calls" },
+    { "id": "cl-fa", "from": "client", "to": "fastapi", "label": "HTTP JSON", "variant": "emphasis" },
+    { "id": "fa-rp", "from": "fastapi", "to": "pipeline", "label": "config", "variant": "emphasis", "labelDy": -20 },
+    { "id": "rp-em", "from": "pipeline", "to": "embedder", "label": "encode", "fromSide": "top", "toSide": "right" },
+    { "id": "rp-fs", "from": "pipeline", "to": "faiss", "label": "search / add", "fromSide": "top", "toSide": "bottom", "labelDx": 48 },
+    { "id": "fs-dk", "from": "faiss", "to": "disk", "label": "atomic save", "variant": "dashed" },
+    { "id": "rp-or", "from": "pipeline", "to": "openrouter", "label": "HTTPS", "variant": "default" },
+    { "id": "rp-cl", "from": "pipeline", "to": "claude", "label": "HTTPS", "variant": "default" },
+    { "id": "rp-ol", "from": "pipeline", "to": "ollama", "label": "HTTP", "variant": "dashed" }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Frontend Layer",
+      "items": [
+        "Streamlit UI with Chat, Library, Settings, and Developer Mode",
+        "Warm Light / Dark themes persisted via query params",
+        "RAGPipelineClient bypasses system HTTP_PROXY for localhost"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Backend & Vector Store",
+      "items": [
+        "FastAPI exposes /api/health, /ingest, /documents, /ask, /reindex",
+        "threading.RLock + dataclasses.replace isolate concurrent requests",
+        "FAISS IndexFlatIP + unit-normalized embeddings give cosine similarity"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "LLM Providers",
+      "items": [
+        "OpenRouter and Anthropic Claude for cloud inference",
+        "Local Ollama for offline private inference",
+        "API keys loaded from .env and never exposed in traces"
+      ]
+    }
+  ]
+}
